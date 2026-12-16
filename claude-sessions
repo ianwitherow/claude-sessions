@@ -320,6 +320,14 @@ RESET, BOLD, DIM, REV = "\x1b[0m", "\x1b[1m", "\x1b[2m", "\x1b[7m"
 CYAN, GREEN, YELLOW, RED, MAG = "\x1b[36m", "\x1b[32m", "\x1b[33m", "\x1b[31m", "\x1b[35m"
 
 
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def say(line=""):
+    """print, without colour codes when stdout isn't a terminal."""
+    print(line if sys.stdout.isatty() else ANSI.sub("", line))
+
+
 def ago(ts):
     d = time.time() - ts
     for unit, secs in (("y", 31536000), ("mo", 2592000), ("w", 604800), ("d", 86400), ("h", 3600), ("m", 60)):
@@ -390,7 +398,7 @@ def list_mode(results, terms, limit):
     for i, s in enumerate(results[:limit]):
         for line in render_entry(i, s, terms, width, False, live, pinned):
             if not color:
-                line = re.sub(r"\x1b\[[0-9;]*m", "", line)
+                line = ANSI.sub("", line)
             print(line)
         print(f"     {DIM}claude --resume {s['id']}{RESET}" if color else f"     claude --resume {s['id']}")
 
@@ -599,11 +607,11 @@ def cmd_unpin(args):
 def cmd_pins(args):
     pins = load_pins()
     if not pins:
-        print("Nothing is pinned. Type /pin in a Claude session to pin it.")
+        say("Nothing is pinned. Type /pin in a Claude session to pin it.")
         return 0
     titles, live = current_titles(), live_sessions()
     width = shutil.get_terminal_size((120, 40)).columns - 6
-    print(f"📌 {len(pins)} pinned. `c restore` reopens them; `c unpin N` removes one.")
+    say(f"📌 {len(pins)} pinned. `c restore` reopens them; `c unpin N` removes one.")
     for i, p in enumerate(pins):
         flags = ""
         if p.get("sticky"):
@@ -612,8 +620,8 @@ def cmd_pins(args):
             flags += f" {GREEN}● open{RESET}"
         if not os.path.isdir(p["cwd"]):
             flags += f" {RED}✗ dir missing{RESET}"
-        print(f" {DIM}{i + 1:>2}{RESET} {BOLD}{fit(pin_title(p, titles), width - 25)}{RESET}{flags}")
-        print(f"     {DIM}{short_path(p['cwd'])} · pinned {ago(p.get('pinned_at') or 0)} · {p['id']}{RESET}")
+        say(f" {DIM}{i + 1:>2}{RESET} {BOLD}{fit(pin_title(p, titles), width - 25)}{RESET}{flags}")
+        say(f"     {DIM}{short_path(p['cwd'])} · pinned {ago(p.get('pinned_at') or 0)} · {p['id']}{RESET}")
     return 0
 
 
@@ -682,7 +690,7 @@ def cmd_restore(args):
     dry_run = any(a in ("-n", "--dry-run") for a in args)
     pins = load_pins()
     if not pins:
-        print("Nothing is pinned. Type /pin in a Claude session to pin it.")
+        say("Nothing is pinned. Type /pin in a Claude session to pin it.")
         return 0
     titles, live = current_titles(), live_sessions()
     name, opener = tab_opener()
@@ -690,10 +698,10 @@ def cmd_restore(args):
     for p in pins:
         title = pin_title(p, titles)
         if p["id"] in live:
-            print(f"  {GREEN}● already open{RESET}  {title}")
+            say(f"  {GREEN}● already open{RESET}  {title}")
             keep.append(p)
         elif not os.path.isdir(p["cwd"]):
-            print(f"  {RED}✗ skipped{RESET}  {title}: {short_path(p['cwd'])} no longer exists")
+            say(f"  {RED}✗ skipped{RESET}  {title}: {short_path(p['cwd'])} no longer exists")
             keep.append(p)
         else:
             todo.append((p, title))
@@ -702,11 +710,11 @@ def cmd_restore(args):
     command = lambda p: f"cd {shlex.quote(p['cwd'])} && claude --resume {p['id']}"
     if dry_run or not opener:
         if dry_run:
-            print(f"Would open {len(todo)} tab{'s' * (len(todo) != 1)} in {name or 'no terminal (unsupported here)'}:")
+            say(f"Would open {len(todo)} tab{'s' * (len(todo) != 1)} in {name or 'no terminal (unsupported here)'}:")
         else:
-            print("This terminal can't open tabs for you. Run each of these in its own tab:")
+            say("This terminal can't open tabs for you. Run each of these in its own tab:")
         for p, title in todo:
-            print(f"  {BOLD}{title}{RESET}\n    {command(p)}")
+            say(f"  {BOLD}{title}{RESET}\n    {command(p)}")
         return 0
     failed = 0
     for i, (p, title) in enumerate(todo):
@@ -714,11 +722,11 @@ def cmd_restore(args):
             opener(p["id"], p["cwd"], title)
         except (OSError, subprocess.SubprocessError) as e:
             err = (getattr(e, "stderr", None) or str(e)).strip()
-            print(f"  {RED}✗ couldn't open{RESET}  {title}: {err}\n    {command(p)}")
+            say(f"  {RED}✗ couldn't open{RESET}  {title}: {err}\n    {command(p)}")
             keep.append(p)
             failed += 1
             continue
-        print(f"  {CYAN}↗ opened{RESET}  {title}")
+        say(f"  {CYAN}↗ opened{RESET}  {title}")
         if p.get("sticky"):
             keep.append(p)
         if i < len(todo) - 1:
@@ -759,7 +767,7 @@ def main(argv):
         choice = results[0]
         line = resuming_line(choice, live_sessions())
         if not sys.stderr.isatty():
-            line = re.sub(r"\x1b\[[0-9;]*m", "", line)
+            line = ANSI.sub("", line)
         sys.stderr.write(line)
     else:
         choice = pick(results[: max(limit, 9)], terms)
