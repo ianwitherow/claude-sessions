@@ -1,0 +1,37 @@
+# c - find a past Claude Code session from anywhere, cd to its directory and resume it.
+# Like z, but for sessions. Works in zsh and bash. Needs claude-sessions on your PATH.
+#
+#   c parser                 pick from sessions matching "parser"
+#   c csv import             every word has to match (title, path, branch, prompts, replies)
+#   c                        pick from the most recent sessions
+#   c -l invoice             just print the ranked list
+#   c foo -- --model sonnet  anything after -- goes to claude
+#
+# Picker keys: up/down or j/k, enter to resume, 1-9 to pick directly, esc or q to cancel.
+function c {
+  local words=() extra=() rest=0 list=0 arg sel dir id
+  for arg in "$@"; do
+    if [ "$rest" = 1 ]; then
+      extra+=("$arg")
+    elif [ "$arg" = "--" ]; then
+      rest=1
+    else
+      case $arg in -l|--list|-h|--help) list=1 ;; esac
+      words+=("$arg")
+    fi
+  done
+
+  if [ "$list" = 1 ]; then
+    claude-sessions "${words[@]}"
+    return
+  fi
+
+  sel=$(claude-sessions "${words[@]}") || return
+  dir=${sel%%$'\t'*}
+  id=${sel##*$'\t'}
+  if [ ! -d "$dir" ]; then
+    echo "c: $dir no longer exists" >&2
+    return 1
+  fi
+  cd -- "$dir" && claude --resume "$id" "${extra[@]}"
+}
