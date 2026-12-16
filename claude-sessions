@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """claude-sessions - find a past Claude Code session from anywhere, like z for sessions.
 
-    claude-sessions [-l] [-n N] [words...]
+    claude-sessions [-l] [-n N] [-s] [words...]
+    claude-sessions pin [ID] [sticky] | unpin [ID|N] | pins | restore [-n]
 
 Searches every session under ~/.claude/projects (titles, project paths, git
 branches, your prompts, and Claude's replies) and ranks them by relevance with
@@ -11,16 +12,25 @@ Interactive mode (default) shows a picker on the terminal, or skips it when
 only one session matches, and prints
 "<cwd>\t<session-id>" to stdout, which the `c` shell function uses to cd
 into the session's directory and resume it.
--l prints the ranked list instead and exits.
+-l prints the ranked list instead and exits. -s searches for the words even
+when the first one is also a command name (pin, unpin, pins, restore).
+
+Pins mark sessions to reopen after a reboot. `pin` pins a session (the
+/pin slash command runs it with the current session's ID), `pins` lists
+them, `unpin` removes one, and `restore` reopens each pinned session that
+isn't already running in its own terminal tab. A pin is used once unless
+it's sticky. `restore -n` only prints what it would do.
 
 The index is cached in ~/.cache/claude-sessions/index.json. Transcripts are
 append-only, so only the new tail of a changed file is parsed on each run.
 """
+import glob
 import json
 import math
 import os
 import re
 import select
+import shlex
 import shutil
 import subprocess
 import sys
@@ -33,6 +43,10 @@ PROJECTS = CONFIG / "projects"
 LIVE = CONFIG / "sessions"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "claude-sessions" / "index.json"
 CACHE_VERSION = 3
+DATA = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "claude-sessions"
+PINS = DATA / "pins.json"
+UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+COMMANDS = ("pin", "unpin", "pins", "restore")
 
 # ---------------------------------------------------------------- indexing
 
@@ -211,14 +225,20 @@ def live_sessions():
     return live
 
 
+def resume_dir(key, e):
+    """The directory `claude --resume` has to run from: the one the
+    transcript's project folder is named after."""
+    folder = Path(key).parent.name
+    cwds = e["cwds"]
+    return next((c for c in cwds if encode(c) == folder), None) or max(cwds, key=cwds.get, default=None)
+
+
 def sessions():
     out = []
     for key, e in load_index().items():
         if not e["prompts"] or not e["id"]:
             continue
-        folder = Path(key).parent.name
-        cwds = e["cwds"]
-        cwd = next((c for c in cwds if encode(c) == folder), None) or max(cwds, key=cwds.get, default=None)
+        cwd = resume_dir(key, e)
         if not cwd:
             continue
         out.append({
@@ -333,7 +353,7 @@ def fit(text, width):
     return text
 
 
-def render_entry(i, s, terms, width, selected, live):
+def render_entry(i, s, terms, width, selected, live, pinned=frozenset()):
     marker = f"{CYAN}{BOLD}›{RESET}" if selected else " "
     num = f"{i + 1:>2}"
     meta_bits = [short_path(s["cwd"])]
@@ -343,6 +363,9 @@ def render_entry(i, s, terms, width, selected, live):
     meta_bits.append(f"{len(s['prompts'])} prompts")
     meta = " · ".join(meta_bits)
     flags, plain = "", 0
+    if s["id"] in pinned:
+        flags += " 📌"
+        plain += 3
     if s["id"] in live:
         flags += f" {GREEN}● open{RESET}"
         plain += 7
@@ -362,10 +385,10 @@ def render_entry(i, s, terms, width, selected, live):
 
 def list_mode(results, terms, limit):
     width = shutil.get_terminal_size((120, 40)).columns
-    live = live_sessions()
+    live, pinned = live_sessions(), pinned_ids()
     color = sys.stdout.isatty()
     for i, s in enumerate(results[:limit]):
-        for line in render_entry(i, s, terms, width, False, live):
+        for line in render_entry(i, s, terms, width, False, live, pinned):
             if not color:
                 line = re.sub(r"\x1b\[[0-9;]*m", "", line)
             print(line)
@@ -395,7 +418,7 @@ def pick(results, terms):
     per = 3
     visible = max(1, min(len(results), 9, (rows - 3) // per))
     up = visible * per  # lines between the first entry and the footer
-    live = live_sessions()
+    live, pinned = live_sessions(), pinned_ids()
     sel, top = 0, 0
     drawn = False
 
@@ -408,7 +431,7 @@ def pick(results, terms):
         buf = [f"\x1b[{up}A" if drawn else "", "\r\x1b[J"]
         shown = range(top, min(top + visible, len(results)))
         for i in shown:
-            buf.extend(line + "\n" for line in render_entry(i, results[i], terms, cols - 1, i == sel, live))
+            buf.extend(line + "\n" for line in render_entry(i, results[i], terms, cols - 1, i == sel, live, pinned))
         buf.append("\n" * (per * (visible - len(shown))))
         more = f"{top + 1}-{shown[-1] + 1} of {len(results)}"
         buf.append(f"{DIM}  ↑↓ move · enter resume · 1-9 pick · esc cancel   {more}{RESET}")
@@ -468,10 +491,247 @@ def pick(results, terms):
         os.close(tty_fd)
     return choice
 
+# ---------------------------------------------------------------- pins
+
+
+def load_pins():
+    try:
+        pins = json.loads(PINS.read_text()).get("pins", [])
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [p for p in pins if isinstance(p, dict) and p.get("id") and p.get("cwd")]
+
+
+def save_pins(pins):
+    PINS.parent.mkdir(parents=True, exist_ok=True)
+    tmp = PINS.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"version": 1, "pins": pins}, indent=2) + "\n")
+    tmp.replace(PINS)
+
+
+def pinned_ids():
+    return {p["id"] for p in load_pins()}
+
+
+def find_session(sid):
+    """(title, resume directory) for a session ID, from its transcript or,
+    for a brand new session, from its live pid file."""
+    title = cwd = None
+    for key, e in load_index().items():
+        if Path(key).stem == sid:
+            title = e["custom_title"] or e["ai_title"]
+            cwd = resume_dir(key, e)
+            break
+    if LIVE.is_dir() and not (title and cwd):
+        for f in LIVE.glob("*.json"):
+            try:
+                d = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            if d.get("sessionId") == sid:
+                title = title or d.get("name")
+                cwd = cwd or d.get("cwd")
+                break
+    return title, cwd
+
+
+def pin_title(p, titles):
+    return titles.get(p["id"]) or p.get("title") or f"session {p['id'][:8]}"
+
+
+def current_titles():
+    return {s["id"]: s["title"] for s in sessions()}
+
+
+def cmd_pin(args):
+    sticky = any(a.lower() == "sticky" for a in args)
+    ids = [a.lower() for a in args if UUID.match(a.lower())]
+    sid = ids[0] if ids else os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not sid:
+        print("pin: no session ID. Use /pin inside a Claude session, or pass the ID.", file=sys.stderr)
+        return 1
+    title, cwd = find_session(sid)
+    cwd = cwd or os.getcwd()
+    pins = load_pins()
+    entry = {"id": sid, "cwd": cwd, "title": title, "pinned_at": int(time.time()), "sticky": sticky}
+    for i, p in enumerate(pins):
+        if p["id"] == sid:
+            pins[i] = entry
+            break
+    else:
+        pins.append(entry)
+    save_pins(pins)
+    name = f'"{title}"' if title else "this session"
+    how = "It's sticky, so it stays pinned after each restore." if sticky else \
+        "It reopens once, then unpins (use /pin sticky to keep it pinned)."
+    print(f"📌 Pinned {name}. After a reboot, run `c restore` to reopen it. {how}")
+    return 0
+
+
+def cmd_unpin(args):
+    pins = load_pins()
+    own = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    targets = [a.lower() for a in args] or ([own] if own else [])
+    if not targets:
+        print("unpin: say which pin, by its number in `c pins` or its session ID.", file=sys.stderr)
+        return 1
+    titles = current_titles()
+    status = 0
+    for t in targets:
+        if t.isdigit() and 1 <= int(t) <= len(pins):
+            hits = [pins[int(t) - 1]["id"]]
+        else:
+            hits = [p["id"] for p in pins if len(t) >= 4 and p["id"].startswith(t)]
+        if len(hits) != 1:
+            if t == own:
+                print("📌 This session wasn't pinned.")
+            else:
+                print(f"unpin: {t} doesn't match {'exactly one' if hits else 'any'} pinned session.", file=sys.stderr)
+                status = 1
+            continue
+        gone = next(p for p in pins if p["id"] == hits[0])
+        pins = [p for p in pins if p["id"] != hits[0]]
+        print(f'📌 Unpinned "{pin_title(gone, titles)}".')
+    save_pins(pins)
+    return status
+
+
+def cmd_pins(args):
+    pins = load_pins()
+    if not pins:
+        print("Nothing is pinned. Type /pin in a Claude session to pin it.")
+        return 0
+    titles, live = current_titles(), live_sessions()
+    width = shutil.get_terminal_size((120, 40)).columns - 6
+    print(f"📌 {len(pins)} pinned. `c restore` reopens them; `c unpin N` removes one.")
+    for i, p in enumerate(pins):
+        flags = ""
+        if p.get("sticky"):
+            flags += f" {MAG}sticky{RESET}"
+        if p["id"] in live:
+            flags += f" {GREEN}● open{RESET}"
+        if not os.path.isdir(p["cwd"]):
+            flags += f" {RED}✗ dir missing{RESET}"
+        print(f" {DIM}{i + 1:>2}{RESET} {BOLD}{fit(pin_title(p, titles), width - 25)}{RESET}{flags}")
+        print(f"     {DIM}{short_path(p['cwd'])} · pinned {ago(p.get('pinned_at') or 0)} · {p['id']}{RESET}")
+    return 0
+
+
+def find_wt():
+    wt = shutil.which("wt.exe")
+    if wt:
+        return wt
+    found = sorted(glob.glob("/mnt/c/Users/*/AppData/Local/Microsoft/WindowsApps/wt.exe"))
+    return found[0] if found else None
+
+
+def shell_command(sid, cwd, shell):
+    # No semicolons: Windows Terminal treats them as its own command separator.
+    # The trailing exec leaves a shell open in the folder after claude exits.
+    return f"cd -- {shlex.quote(cwd)} && claude --resume {sid} || true && exec {shlex.quote(shell)}"
+
+
+def open_in_windows_terminal(wt, sid, cwd, title):
+    shell = os.environ.get("SHELL") or "/bin/bash"
+    args = [wt, "-w", "0", "new-tab"]
+    if os.environ.get("WT_PROFILE_ID"):
+        args += ["-p", os.environ["WT_PROFILE_ID"]]  # same look as the current tab
+    args += ["--title", re.sub(r'[;"]', "", title)[:60] or "claude",
+             "wsl.exe", "-d", os.environ["WSL_DISTRO_NAME"], "--cd", cwd,
+             "-e", shell, "-ic", shell_command(sid, cwd, shell)]
+    args = args[:4] + [a.replace(";", "\\;") for a in args[4:]]
+    subprocess.run(args, cwd="/mnt/c" if os.path.isdir("/mnt/c") else None,
+                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=True)
+
+
+GHOSTTY_SCRIPT = """on run argv
+    set targetDir to item 1 of argv
+    set startInput to item 2 of argv
+    tell application "Ghostty"
+        set cfg to new surface configuration
+        set initial working directory of cfg to targetDir
+        set initial input of cfg to startInput & return
+        if (count of windows) is 0 then
+            new window with configuration cfg
+        else
+            new tab in front window with configuration cfg
+        end if
+    end tell
+end run
+"""
+
+
+def open_in_ghostty(sid, cwd, title):
+    # Typing the command into a normal shell keeps the tab open after claude exits.
+    subprocess.run(["osascript", "-", cwd, f"claude --resume {sid}"], input=GHOSTTY_SCRIPT,
+                   capture_output=True, text=True, timeout=30, check=True)
+
+
+def tab_opener():
+    """(terminal name, open function) for the terminal we're in, or (None, None)."""
+    if os.environ.get("WSL_DISTRO_NAME"):
+        wt = find_wt()
+        if wt:
+            return "Windows Terminal", lambda sid, cwd, title: open_in_windows_terminal(wt, sid, cwd, title)
+    if sys.platform == "darwin" and os.environ.get("TERM_PROGRAM", "").lower() == "ghostty":
+        return "Ghostty", open_in_ghostty
+    return None, None
+
+
+def cmd_restore(args):
+    dry_run = any(a in ("-n", "--dry-run") for a in args)
+    pins = load_pins()
+    if not pins:
+        print("Nothing is pinned. Type /pin in a Claude session to pin it.")
+        return 0
+    titles, live = current_titles(), live_sessions()
+    name, opener = tab_opener()
+    todo, keep = [], []
+    for p in pins:
+        title = pin_title(p, titles)
+        if p["id"] in live:
+            print(f"  {GREEN}● already open{RESET}  {title}")
+            keep.append(p)
+        elif not os.path.isdir(p["cwd"]):
+            print(f"  {RED}✗ skipped{RESET}  {title}: {short_path(p['cwd'])} no longer exists")
+            keep.append(p)
+        else:
+            todo.append((p, title))
+    if not todo:
+        return 0
+    command = lambda p: f"cd {shlex.quote(p['cwd'])} && claude --resume {p['id']}"
+    if dry_run or not opener:
+        if dry_run:
+            print(f"Would open {len(todo)} tab{'s' * (len(todo) != 1)} in {name or 'no terminal (unsupported here)'}:")
+        else:
+            print("This terminal can't open tabs for you. Run each of these in its own tab:")
+        for p, title in todo:
+            print(f"  {BOLD}{title}{RESET}\n    {command(p)}")
+        return 0
+    failed = 0
+    for i, (p, title) in enumerate(todo):
+        try:
+            opener(p["id"], p["cwd"], title)
+        except (OSError, subprocess.SubprocessError) as e:
+            err = (getattr(e, "stderr", None) or str(e)).strip()
+            print(f"  {RED}✗ couldn't open{RESET}  {title}: {err}\n    {command(p)}")
+            keep.append(p)
+            failed += 1
+            continue
+        print(f"  {CYAN}↗ opened{RESET}  {title}")
+        if p.get("sticky"):
+            keep.append(p)
+        if i < len(todo) - 1:
+            time.sleep(0.5)  # keeps the tabs in pin order
+    save_pins([p for p in pins if p in keep])  # same order as before
+    return 1 if failed else 0
+
 # ---------------------------------------------------------------- main
 
 
 def main(argv):
+    if argv and argv[0] in COMMANDS:
+        return {"pin": cmd_pin, "unpin": cmd_unpin, "pins": cmd_pins, "restore": cmd_restore}[argv[0]](argv[1:])
     list_only, limit, terms = False, 20, []
     it = iter(argv)
     for a in it:
@@ -479,6 +739,8 @@ def main(argv):
             list_only = True
         elif a in ("-n", "--limit"):
             limit = int(next(it, "20"))
+        elif a in ("-s", "--search"):
+            pass  # only stops the first word being read as a command
         elif a in ("-h", "--help"):
             print(__doc__.strip())
             return 0

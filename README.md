@@ -46,6 +46,31 @@ In the picker, use ↑/↓ or j/k to move, Enter to resume, 1-9 to pick an entry
 
 `claude-sessions` also works on its own. It prints the chosen session's directory and ID, separated by a tab.
 
+## Reopening sessions after a reboot
+
+Type `/pin` in any Claude session you want back after a restart. After the reboot, run:
+
+```sh
+c restore
+```
+
+Each pinned session opens in its own new tab, in its original folder, already resumed. When you quit Claude in that tab, you're left at a shell in the same folder.
+
+| Command | What it does |
+| --- | --- |
+| `/pin` | Pins the current session. `c restore` reopens it once, then unpins it |
+| `/pin sticky` | Keeps the session pinned after every restore |
+| `/unpin` | Unpins the current session |
+| `c pins` | Lists pinned sessions, numbered |
+| `c unpin 2` | Removes pin number 2 (a session ID or the start of one works too) |
+| `c restore -n` | Shows what `c restore` would open, without opening anything |
+
+Sessions that are already running are skipped, and so are sessions whose folder no longer exists. Pinned sessions show 📌 in search results. If you want to search for one of these command words, add `-s`, as in `c -s restore`.
+
+`c restore` opens tabs in **Windows Terminal** (from WSL) and **Ghostty** (on macOS). Anywhere else, it prints the command for each session so you can paste them into tabs yourself.
+
+The installer adds `/pin` and `/unpin` to `~/.claude/commands/`. Each one may run only its own `claude-sessions pin` or `claude-sessions unpin` command without asking. Set `SKIP_COMMANDS=1` when installing if you don't want them. Pins are kept in `~/.local/share/claude-sessions/pins.json`.
+
 ## How it finds sessions
 
 It searches every session in `~/.claude/projects`: the session title (including names you set with `/rename`), the project directory, the git branch, your prompts and Claude's replies. Every word you type has to match somewhere.
@@ -64,7 +89,7 @@ Sessions marked **● open** are running in another terminal. Resuming one of th
 
 ## Uninstall
 
-Delete `~/.local/bin/claude-sessions`, `~/.local/share/claude-sessions` and `~/.cache/claude-sessions`, then remove the `source` line from your `~/.zshrc` or `~/.bashrc`.
+Delete `~/.local/bin/claude-sessions`, `~/.local/share/claude-sessions`, `~/.cache/claude-sessions`, `~/.claude/commands/pin.md` and `~/.claude/commands/unpin.md`. Then remove the `source` line from your `~/.zshrc` or `~/.bashrc`.
 
 ## License
 

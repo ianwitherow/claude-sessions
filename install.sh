@@ -2,6 +2,7 @@
 # Installs claude-sessions and the `c` shell function for the current user.
 #   BIN_DIR    where the claude-sessions command goes (default ~/.local/bin)
 #   SHARE_DIR  where the shell function goes (default ~/.local/share/claude-sessions)
+#   SKIP_COMMANDS=1  don't install the /pin and /unpin slash commands
 set -e
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -19,6 +20,20 @@ chmod +x "$bin/claude-sessions"
 cp "$here/claude-sessions.sh" "$share/claude-sessions.sh"
 echo "Installed $bin/claude-sessions"
 echo "Installed $share/claude-sessions.sh"
+
+if [ -z "${SKIP_COMMANDS:-}" ]; then
+  cmds=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/commands
+  mkdir -p "$cmds"
+  for name in pin unpin; do
+    target=$cmds/$name.md
+    if [ -f "$target" ] && ! grep -q "claude-sessions" "$target"; then
+      echo "Skipped /$name: $target already exists and isn't from claude-sessions"
+      continue
+    fi
+    sed "s|@CLAUDE_SESSIONS@|$bin/claude-sessions|g" "$here/commands/$name.md" > "$target"
+    echo "Installed the /$name command ($target)"
+  done
+fi
 
 case $(basename "${SHELL:-}") in
   zsh) rc=$HOME/.zshrc ;;

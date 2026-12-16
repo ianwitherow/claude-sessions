@@ -6,9 +6,17 @@
 #   c                        pick from the most recent sessions
 #   c -l invoice             just print the ranked list
 #   c foo -- --model sonnet  anything after -- goes to claude
+#   c pins                   list sessions pinned with /pin
+#   c restore                reopen pinned sessions in new tabs (-n to preview)
+#   c unpin 2                remove a pin by its number in `c pins`
+#   c -s restore             search for a word that's also a command
 #
 # Picker keys: up/down or j/k, enter to resume, 1-9 to pick directly, esc or q to cancel.
 function c {
+  case ${1:-} in
+    pin|unpin|pins|restore) claude-sessions "$@"; return ;;
+  esac
+
   local words=() extra=() rest=0 list=0 arg sel dir id
   for arg in "$@"; do
     if [ "$rest" = 1 ]; then
