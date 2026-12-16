@@ -7,7 +7,8 @@ Searches every session under ~/.claude/projects (titles, project paths, git
 branches, your prompts, and Claude's replies) and ranks them by relevance with
 a recency boost. With no words it lists the most recent sessions.
 
-Interactive mode (default) shows a picker on the terminal and prints
+Interactive mode (default) shows a picker on the terminal, or skips it when
+only one session matches, and prints
 "<cwd>\t<session-id>" to stdout, which the `c` shell function uses to cd
 into the session's directory and resume it.
 -l prints the ranked list instead and exits.
@@ -21,6 +22,7 @@ import os
 import re
 import select
 import shutil
+import subprocess
 import sys
 import time
 import unicodedata
@@ -169,17 +171,29 @@ def encode(path):
 
 
 def pid_alive(pid, proc_start):
-    """True if pid is running. On Linux, also checks it is the same process
-    (start time matches), since stale pid files can point at a reused pid."""
+    """True if pid is running and is still the process that wrote the pid file.
+    Pid files left behind by a crash or reboot can point at a reused pid, so
+    the recorded start time has to match too."""
     if os.path.isdir("/proc"):
         stat = Path(f"/proc/{pid}/stat").read_text()
         start = stat.rsplit(")", 1)[1].split()[19]
         return proc_start is None or str(proc_start) == start
     try:
-        os.kill(pid, 0)  # macOS etc: raises if there is no such process
+        os.kill(pid, 0)  # raises if there is no such process
     except PermissionError:
         pass  # it exists, it just belongs to another user
-    return True
+    if not isinstance(proc_start, str) or " " not in proc_start.strip():
+        return True  # no start time in a format we know how to check
+    # macOS records the start time as ps's lstart, in UTC
+    try:
+        ps = subprocess.run(
+            ["ps", "-o", "lstart=", "-p", str(pid)],
+            env={**os.environ, "TZ": "UTC", "LC_ALL": "C"},
+            capture_output=True, text=True, timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return ps.returncode == 0 and ps.stdout.split() == proc_start.split()
 
 
 def live_sessions():
@@ -358,6 +372,11 @@ def list_mode(results, terms, limit):
         print(f"     {DIM}claude --resume {s['id']}{RESET}" if color else f"     claude --resume {s['id']}")
 
 
+def resuming_line(s, live):
+    note = f" {GREEN}(already open in another terminal){RESET}" if s["id"] in live else ""
+    return f"{DIM}resuming{RESET} {BOLD}{s['title']}{RESET} {DIM}in {short_path(s['cwd'])}{RESET}{note}\n"
+
+
 def pick(results, terms):
     import termios
     import tty
@@ -443,7 +462,7 @@ def pick(results, terms):
         termios.tcsetattr(tty_fd, termios.TCSADRAIN, old)
         out.write((f"\x1b[{up}A\r\x1b[J" if drawn else "") + "\x1b[?25h")
         if choice:
-            out.write(f"{DIM}resuming{RESET} {BOLD}{choice['title']}{RESET} {DIM}in {short_path(choice['cwd'])}{RESET}\n")
+            out.write(resuming_line(choice, live))
         out.flush()
         out.close()
         os.close(tty_fd)
@@ -473,7 +492,15 @@ def main(argv):
     if list_only:
         list_mode(results, terms, limit)
         return 0
-    choice = pick(results[: max(limit, 9)], terms)
+    if len(results) == 1:
+        # only one match: open it without asking
+        choice = results[0]
+        line = resuming_line(choice, live_sessions())
+        if not sys.stderr.isatty():
+            line = re.sub(r"\x1b\[[0-9;]*m", "", line)
+        sys.stderr.write(line)
+    else:
+        choice = pick(results[: max(limit, 9)], terms)
     if not choice:
         return 130
     print(f"{choice['cwd']}\t{choice['id']}")

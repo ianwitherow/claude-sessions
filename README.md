@@ -13,7 +13,7 @@ $ c parser
   ↑↓ move · enter resume · 1-9 pick · esc cancel   1-2 of 2
 ```
 
-Pick a session and `c` changes to that session's directory and runs `claude --resume` for you.
+Pick a session and `c` changes to that session's directory and runs `claude --resume` for you. If only one session matches, it opens that one straight away.
 
 ## Install
 

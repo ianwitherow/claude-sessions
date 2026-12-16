@@ -1,7 +1,7 @@
 # c - find a past Claude Code session from anywhere, cd to its directory and resume it.
 # Like z, but for sessions. Works in zsh and bash. Needs claude-sessions on your PATH.
 #
-#   c parser                 pick from sessions matching "parser"
+#   c parser                 pick from sessions matching "parser" (opens it if only one matches)
 #   c csv import             every word has to match (title, path, branch, prompts, replies)
 #   c                        pick from the most recent sessions
 #   c -l invoice             just print the ranked list
