@@ -254,7 +254,7 @@ _win_live_proc = None
 
 
 def windows_config():
-    """%USERPROFILE%\.claude as seen from WSL, or None."""
+    """%USERPROFILE%\\.claude as seen from WSL, or None."""
     global _win_config
     if _win_config is False:
         _win_config = None
