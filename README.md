@@ -15,6 +15,16 @@ $ c parser
 
 Pick a session and `c` changes to that session's directory and runs `claude --resume` for you. If only one session matches, it opens that one straight away.
 
+If the session is still open in another tab, `c` switches to that tab instead. On Windows you can do this from anywhere with Win+R.
+
+**macOS (Ghostty)**
+
+https://github.com/user-attachments/assets/466e6f04-b858-4759-959b-ec8ef2e2efe3
+
+**Windows (Windows Terminal)**
+
+https://github.com/user-attachments/assets/9ce8e687-f020-44bf-a6cf-50ec1701b627
+
 ## Install
 
 ### macOS and Linux
