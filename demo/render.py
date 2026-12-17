@@ -74,6 +74,7 @@ def main():
     ap.add_argument("--still", type=float, action="append", help="write one frame at this time instead")
     ap.add_argument("--start", type=float, default=0)
     ap.add_argument("--end", type=float)
+    ap.add_argument("--zoom", type=float, help="how much to zoom in, from 0 (not at all) to 1")
     ap.add_argument("-o", "--output")
     args = ap.parse_args()
 
@@ -86,6 +87,8 @@ def main():
         page.goto(url)
         page.evaluate("document.fonts.ready.then(() => true)")
         page.wait_for_function("window.render && window.DURATION")
+        if args.zoom is not None:
+            page.evaluate(f"window.ZOOM_AMOUNT = {args.zoom}")
         if args.still:
             for t in args.still:
                 page.evaluate(f"render({t})")

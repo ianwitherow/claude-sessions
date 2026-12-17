@@ -40,7 +40,12 @@ function zoomAt(keys, t) {
   }
   return cur;
 }
+// How much of each zoom to apply: 0 turns zooming off, 1 is full strength.
+// render.py --zoom overrides it.
+window.ZOOM_AMOUNT = 0;
+
 function applyZoom(el, z) {
+  z = { s: 1 + (z.s - 1) * window.ZOOM_AMOUNT, x: z.x, y: z.y };
   const tx = clamp(W / 2 - z.x * z.s, W - W * z.s, 0);
   const ty = clamp(H / 2 - z.y * z.s, H - H * z.s, 0);
   el.style.transform = `translate(${tx}px, ${ty}px) scale(${z.s})`;
