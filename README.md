@@ -56,6 +56,7 @@ If you already have a `c` command or alias (check with `type c`), rename the fun
 | --- | --- |
 | `c parser` | Shows sessions that match "parser", best match first |
 | `c csv import` | Several words: a session has to match all of them |
+| `c csv import!` | Ends with `!`: skips the list and opens the best match straight away |
 | `c` | Shows your most recent sessions |
 | `c -l invoice` | Prints the list without the picker |
 | `c -n 50 invoice` | Shows up to 50 results instead of 20 |
@@ -77,7 +78,7 @@ c csv parser
 - If a few open sessions match about as well as each other, a small list lets you choose one. Use ↑/↓, Enter or 1-9, and Esc to cancel.
 - Otherwise, a new terminal window opens with the usual `c csv parser` picker, so you can resume an older session. Picking a session there that's already open switches to its tab and closes the window.
 
-Type just `c` to list every open session. Add `-a` (`c -a csv parser`) to skip open sessions and always open the picker.
+Type just `c` to list every open session. End with `!` (`c csv parser!`) to skip any list and go straight to the best match, whether it's open or not. Add `-a` (`c -a csv parser`) to skip open sessions and always open the picker.
 
 The same switching happens in the terminal: when you pick a session marked **● open** in `c`, it goes to that session's tab instead of resuming it a second time.
 

@@ -5,7 +5,8 @@
 // open sessions match about as well, a small list lets you pick one. Anything
 // else opens a new terminal window running `c <words>`, to resume an older one.
 //
-//   c [-a] [words...]      search (-a: skip open sessions, always open a terminal)
+//   c [-a] [words...[!]]   search (-a: skip open sessions, always open a terminal;
+//                          a ! at the end: no choosing, take the best match)
 //   c --tray               stay in the tray and keep WSL ready, so searches are instant
 //   c --start              start the tray helper in the background (if it isn't running)
 //   c --quit               close the tray helper

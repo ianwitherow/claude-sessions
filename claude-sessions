@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """claude-sessions - find a past Claude Code session from anywhere, like z for sessions.
 
-    claude-sessions [-l] [-n N] [-s] [words...]
+    claude-sessions [-l] [-n N] [-s] [words...[!]]
     claude-sessions pin [ID] [sticky] | unpin [ID|N] | pins | restore [-n]
 
 Searches every session under ~/.claude/projects (titles, project paths, git
@@ -16,7 +16,8 @@ in a Ghostty tab on macOS, or a Windows Terminal tab with the Windows helper
 installed, it switches to that tab instead and prints nothing. From WSL,
 sessions of Claude Code for Windows are included, and resume in a new
 PowerShell tab.
--l prints the ranked list instead and exits. -s searches for the words even
+Ending the last word with ! (`c csv parser!`) skips the picker and takes the
+best match straight away. -l prints the ranked list instead and exits. -s searches for the words even
 when the first one is also a command name (pin, unpin, pins, restore).
 
 Pins mark sessions to reopen after a reboot. `pin` pins a session (the
@@ -430,6 +431,14 @@ def score(s, terms, now):
         total += pts
     age_days = max(0.0, (now - s["mtime"]) / 86400)
     return total * (0.35 + 0.65 * 0.5 ** (age_days / 14))
+
+
+def take_bang(terms):
+    """Words ending in ! mean "just take the best match": (terms, bang)."""
+    if terms and terms[-1].endswith("!"):
+        last = terms[-1].rstrip("!")
+        return terms[:-1] + ([last] if last else []), True
+    return terms, False
 
 
 def rank(all_sessions, terms):
@@ -1070,7 +1079,7 @@ def running_matches(args):
     open session that clearly wins, "choose" between open sessions that match
     about as well, or "search" everything in a new terminal. Candidates follow,
     one per line: pid, name, title, detail, session id."""
-    terms = [w.lower() for a in args for w in a.split() if w]
+    terms, bang = take_bang([w.lower() for a in args for w in a.split() if w])
     live, now = live_sessions(), time.time()
     if terms:
         scored = sorted(((score(s, terms, now), s) for s in sessions()), key=lambda x: -x[0])
@@ -1080,7 +1089,9 @@ def running_matches(args):
     running = [x for x in scored if x[1]["id"] in live]
     if not running or (terms and running[0][1] is not scored[0][1]):
         return ["search"]  # the best match isn't open
-    if terms:
+    if bang:
+        running = running[:1]  # no choosing
+    elif terms:
         running = [x for x in running if x[0] >= running[0][0] / 2][:9]
     else:
         running = running[:20]
@@ -1152,6 +1163,7 @@ def main(argv):
             terms.extend(w.lower() for w in a.split() if w)
 
     start_windows_live()
+    terms, bang = take_bang(terms)
     results = rank(sessions(), terms)
     if not results:
         print(f"no sessions match: {' '.join(terms)}", file=sys.stderr)
@@ -1159,8 +1171,8 @@ def main(argv):
     if list_only:
         list_mode(results, terms, limit)
         return 0
-    # only one match: open it without asking
-    choice = results[0] if len(results) == 1 else pick(results[: max(limit, 9)], terms)
+    # only one match, or a ! at the end: take it without asking
+    choice = results[0] if len(results) == 1 or bang else pick(results[: max(limit, 9)], terms)
     if not choice:
         return 130
     live = live_sessions()
