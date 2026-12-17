@@ -9,7 +9,10 @@
 //   c --tray               stay in the tray and keep WSL ready, so searches are instant
 //   c --start              start the tray helper in the background (if it isn't running)
 //   c --quit               close the tray helper
-//   c --focus PID NAME     bring the tab running that claude process to the front
+//   c --focus PID NAME [--windows]
+//                          bring the tab running that claude process to the front
+//                          (--windows: it's Claude Code for Windows, not WSL)
+//   c --live               print the pids of running Claude Code for Windows sessions
 //   c -n [words...]        print what it would do instead (for testing from a terminal)
 //
 // Settings are read from c.ini next to the exe, which install.sh writes.
@@ -51,6 +54,14 @@ static class Native
     [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(uint pid);
     [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
     [DllImport("kernel32.dll")] public static extern bool GetNamedPipeServerProcessId(IntPtr pipe, out uint pid);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool AttachConsole(uint pid);
+    [DllImport("kernel32.dll")] public static extern bool FreeConsole();
+    [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr handle);
+    [DllImport("advapi32.dll")] public static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll")] public static extern bool GetTokenInformation(IntPtr token, int infoClass, out int info, int length, out int returned);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern bool SetConsoleTitle(string title);
+    [DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);
     public const int SW_RESTORE = 9;
 }
 
@@ -198,13 +209,123 @@ class Candidate
 {
     public int Pid;
     public string Name, Title, Detail, Id;
+    public bool Windows;  // Claude Code for Windows, not WSL
 
     public static Candidate Parse(string line)
     {
         string[] f = line.Split('\t');
         int pid;
         if (f.Length < 5 || !int.TryParse(f[0], out pid)) return null;
-        return new Candidate { Pid = pid, Name = f[1], Title = f[2], Detail = f[3], Id = f[4] };
+        return new Candidate { Pid = pid, Name = f[1], Title = f[2], Detail = f[3], Id = f[4],
+                               Windows = f.Length > 5 && f[5] == "w" };
+    }
+}
+
+// Sessions of Claude Code for Windows (run from PowerShell or cmd). WSL can't
+// see Windows processes, so this side says which ones are running.
+static class WindowsSessions
+{
+    static string Dir
+    {
+        get
+        {
+            string config = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+            if (string.IsNullOrEmpty(config))
+                config = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
+            return Path.Combine(config, "sessions");
+        }
+    }
+
+    static readonly System.Text.RegularExpressions.Regex PidField =
+        new System.Text.RegularExpressions.Regex("\"pid\"\\s*:\\s*(\\d+)");
+    static readonly System.Text.RegularExpressions.Regex StartField =
+        new System.Text.RegularExpressions.Regex("\"procStart\"\\s*:\\s*\"(\\d+)\"");
+
+    // A pid file can outlive its process (a crash or a reboot), and pids get
+    // reused, so the process's start time has to match the one recorded.
+    public static List<int> Running()
+    {
+        var pids = new List<int>();
+        string[] files;
+        try { files = Directory.GetFiles(Dir, "*.json"); }
+        catch (IOException) { return pids; }
+        catch (UnauthorizedAccessException) { return pids; }
+        foreach (string f in files)
+        {
+            try
+            {
+                string text = File.ReadAllText(f);
+                var pid = PidField.Match(text);
+                if (!pid.Success) continue;
+                int id = int.Parse(pid.Groups[1].Value);
+                using (var proc = Process.GetProcessById(id))
+                {
+                    var start = StartField.Match(text);
+                    if (start.Success)
+                    {
+                        long recorded = long.Parse(start.Groups[1].Value), actual;
+                        try { actual = proc.StartTime.ToFileTimeUtc(); }
+                        catch (Exception) { actual = recorded; }  // can't read it (elevated): trust the file
+                        if (Math.Abs(actual - recorded) > 10000000) continue;  // more than a second apart
+                    }
+                    pids.Add(id);
+                }
+            }
+            catch (ArgumentException) { }  // no such process
+            catch (InvalidOperationException) { }  // it exited
+            catch (IOException) { }
+            catch (FormatException) { }
+            catch (OverflowException) { }
+        }
+        return pids;
+    }
+
+    // True if the process runs as administrator. Windows doesn't let a normal
+    // program look at the tabs of an administrator Windows Terminal window or
+    // attach to its consoles.
+    public static bool Elevated(int pid)
+    {
+        IntPtr process = Native.OpenProcess(0x1000, false, pid);  // PROCESS_QUERY_LIMITED_INFORMATION
+        if (process == IntPtr.Zero) return false;
+        try
+        {
+            IntPtr token;
+            if (!Native.OpenProcessToken(process, 0x0008, out token)) return false;  // TOKEN_QUERY
+            try
+            {
+                int elevated, returned;
+                return Native.GetTokenInformation(token, 20, out elevated, 4, out returned) && elevated != 0;  // TokenElevation
+            }
+            finally { Native.CloseHandle(token); }
+        }
+        finally { Native.CloseHandle(process); }
+    }
+
+    static readonly object consoleLock = new object();
+
+    // Sets the title of the console a Windows claude process runs in, which
+    // Windows Terminal shows on its tab.
+    public static bool SetTitle(int pid, string title)
+    {
+        lock (consoleLock)
+        {
+            Native.FreeConsole();
+            if (!Native.AttachConsole((uint)pid))
+            {
+                Program.Log("AttachConsole " + pid + ": error " + Marshal.GetLastWin32Error());
+                return false;
+            }
+            try
+            {
+                Native.SetConsoleCtrlHandler(IntPtr.Zero, true);  // a Ctrl+C there mustn't end us
+                return Native.SetConsoleTitle(title);
+            }
+            finally
+            {
+                Native.FreeConsole();
+                Native.SetConsoleCtrlHandler(IntPtr.Zero, false);
+            }
+        }
     }
 }
 
@@ -515,6 +636,13 @@ static class Program
         var cfg = Config.Load();
         string first = args.Length > 0 ? args[0] : "";
 
+        if (first == "--live")
+        {
+            var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
+            foreach (int pid in WindowsSessions.Running()) stdout.Write(pid + "\n");
+            stdout.Flush();
+            return 0;
+        }
         if (first == "--start")
         {
             if (Forward(new[] { "--ping" }) < 0)
@@ -599,7 +727,9 @@ static class Program
         {
             int pid;
             if (args.Length < 3 || !int.TryParse(args[1], out pid)) return 2;
-            return Focus(backend, pid, args[2]) ? 0 : 1;
+            bool windows = args.Skip(3).Contains("--windows");
+            if (Focus(backend, pid, args[2], windows)) return 0;
+            return windows && WindowsSessions.Elevated(pid) ? 4 : 1;  // 4: it's in an administrator window
         }
         bool all = false;
         var words = new List<string>();
@@ -610,6 +740,7 @@ static class Program
         }
         if (!all)
         {
+            backend.Ask("live", string.Join(",", WindowsSessions.Running()));
             var reply = backend.Ask(new[] { "run" }.Concat(words).ToArray());
             if (dryRun) foreach (string l in reply) Console.WriteLine("< " + l);
             string action = reply.Count > 0 ? reply[0] : "search";
@@ -623,7 +754,8 @@ static class Program
                     if (dryRun)
                     {
                         Console.WriteLine("would ask which one:");
-                        foreach (var c in found) Console.WriteLine("  " + c.Title + "  (" + c.Detail + ", pid " + c.Pid + ")");
+                        foreach (var c in found)
+                            Console.WriteLine("  " + c.Title + "  (" + c.Detail + ", " + (c.Windows ? "Windows " : "") + "pid " + c.Pid + ")");
                         return 0;
                     }
                     using (var picker = new Picker(found, string.Join(" ", words)))
@@ -635,9 +767,13 @@ static class Program
                 }
                 if (pick != null)
                 {
-                    if (Focus(backend, pick.Pid, pick.Name)) return 0;
-                    Tell("“" + pick.Title + "” is open, but its Windows Terminal tab couldn't be found. " +
-                         "It may be in a split pane or another terminal app.");
+                    if (Focus(backend, pick.Pid, pick.Name, pick.Windows)) return 0;
+                    if (pick.Windows && WindowsSessions.Elevated(pick.Pid))
+                        Tell("“" + pick.Title + "” is open in a Windows Terminal window running as administrator. " +
+                             "Windows doesn't let other programs switch tabs there, unless it's the window's current tab.");
+                    else
+                        Tell("“" + pick.Title + "” is open, but its Windows Terminal tab couldn't be found. " +
+                             "It may be in a split pane or another terminal app.");
                     return 1;
                 }
             }
@@ -651,7 +787,7 @@ static class Program
         return 0;
     }
 
-    static bool Focus(Backend backend, int pid, string name)
+    static bool Focus(Backend backend, int pid, string name, bool windows)
     {
         var tabs = Terminal.Tabs();
         var named = tabs.Where(t => Terminal.SessionName(t.Name) == name).ToList();
@@ -662,19 +798,16 @@ static class Program
             return true;
         }
         if (dryRun)
-        {
-            Console.WriteLine(named.Count + " tabs are titled " + name + "; would mark pid " + pid + "'s terminal to find it");
-            return true;
-        }
+            Console.WriteLine(named.Count + " tabs are titled " + name + "; marking pid " + pid + "'s terminal to find it");
         // Not sure which tab it is: give the session's terminal a unique title
         // for a moment, and see which tab takes it.
-        string marker = "c-" + Guid.NewGuid().ToString("N").Substring(0, 12);
-        var reply = backend.Ask("title", pid.ToString(), marker);
-        if (reply.Count == 0 || reply[0] != "ok")
+        if (windows && WindowsSessions.Elevated(pid))
         {
-            Log("title " + pid + ": " + string.Join(" ", reply));
-            return false;
+            if (dryRun) Console.WriteLine("it runs as administrator, so its tab can't be marked");
+            return false;  // its console can't be reached from here
         }
+        string marker = "c-" + Guid.NewGuid().ToString("N").Substring(0, 12);
+        if (!SetTitle(backend, pid, windows, marker)) return false;
         Tab hit = null;
         var clock = Stopwatch.StartNew();
         while (hit == null && clock.ElapsedMilliseconds < 3000)
@@ -682,9 +815,26 @@ static class Program
             hit = tabs.FirstOrDefault(t => t.CurrentName() == marker);
             if (hit == null) Thread.Sleep(50);
         }
-        if (hit != null) Terminal.Show(hit);
-        backend.Ask("title", pid.ToString(), hit != null ? hit.Name : "✳ " + name);  // put it back
+        if (dryRun) Console.WriteLine(hit != null ? "would switch to the tab that took the marker: " + hit.Name : "no tab took the marker");
+        else if (hit != null) Terminal.Show(hit);
+        SetTitle(backend, pid, windows, hit != null ? hit.Name : "\u2733 " + name);  // put it back
         return hit != null;
+    }
+
+    // WSL sessions get their title from the WSL side, which writes to the
+    // session's terminal. Windows ones get it through the Windows console.
+    static bool SetTitle(Backend backend, int pid, bool windows, string title)
+    {
+        if (windows)
+        {
+            if (WindowsSessions.SetTitle(pid, title)) return true;
+            Log("title " + pid + ": couldn't attach to its console");
+            return false;
+        }
+        var reply = backend.Ask("title", pid.ToString(), title);
+        if (reply.Count > 0 && reply[0] == "ok") return true;
+        Log("title " + pid + ": " + string.Join(" ", reply));
+        return false;
     }
 
     static void OpenSearch(Config cfg, List<string> words)

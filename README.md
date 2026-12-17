@@ -17,6 +17,8 @@ Pick a session and `c` changes to that session's directory and runs `claude --re
 
 ## Install
 
+### macOS and Linux
+
 You need Python 3.8 or newer, zsh or bash, and Claude Code. There are no other dependencies.
 
 ```sh
@@ -26,6 +28,23 @@ cd claude-sessions
 ```
 
 Then open a new terminal.
+
+### Windows
+
+On Windows, `c` runs in WSL (Windows Subsystem for Linux), and works best in Windows Terminal. It finds sessions from Claude Code in WSL and from Claude Code for Windows (the one you run in PowerShell or Command Prompt), so you can use either or both.
+
+1. If you don't have WSL yet, open PowerShell as administrator, run `wsl --install`, and restart when it asks. That installs Ubuntu, which comes with Python 3.
+2. Open Ubuntu (or your WSL distribution) in Windows Terminal and run:
+
+   ```sh
+   git clone https://github.com/ianwitherow/claude-sessions.git
+   cd claude-sessions
+   ./install.sh
+   ```
+
+3. Open a new terminal tab and try `c`, or press Win+R and type `c` to see your open sessions.
+
+Besides the `c` command in WSL, the installer sets up the Win+R `c` command and its tray helper (see [below](#jumping-to-an-open-session-from-winr-windows)). It needs nothing else installed: it builds the helper with the C# compiler that comes with Windows.
 
 The installer copies the `claude-sessions` command to `~/.local/bin` and the `c` shell function to `~/.local/share/claude-sessions/`. It then adds one line to your `~/.zshrc` or `~/.bashrc` to load the function. `~/.local/bin` needs to be on your `PATH`; the installer tells you if it isn't. Set `BIN_DIR` or `SHARE_DIR` to install somewhere else.
 
@@ -46,9 +65,9 @@ In the picker, use ↑/↓ or j/k to move, Enter to resume, 1-9 to pick an entry
 
 `claude-sessions` also works on its own. It prints the chosen session's directory and ID, separated by a tab.
 
-## Jumping to an open session from Win+R (Windows Terminal and WSL)
+## Jumping to an open session from Win+R (Windows)
 
-If you run Claude in WSL inside Windows Terminal, the installer also sets up a `c` command for the Windows Run box. Press Win+R and type what the session was about:
+On Windows, the installer also sets up a `c` command for the Run box. Press Win+R and type what the session was about:
 
 ```
 c csv parser
@@ -62,9 +81,17 @@ Type just `c` to list every open session. Add `-a` (`c -a csv parser`) to skip o
 
 The same switching happens in the terminal: when you pick a session marked **● open** in `c`, it goes to that session's tab instead of resuming it a second time.
 
+Sessions from Claude Code for Windows are marked **Windows** in the list. Picking one that's closed resumes it in a new PowerShell tab. If you run Claude Code in a Windows Terminal window as administrator, the helper can only switch to that window's current tab, because Windows doesn't let other programs look inside administrator windows.
+
 A small helper runs in the tray and keeps WSL ready, so a jump takes a fraction of a second. Without it, each search takes a second or two longer. Left-click the tray icon to list your open sessions. The helper starts when you sign in to Windows.
 
-The helper is `c.exe`, in `%LOCALAPPDATA%\Programs\claude-sessions`. The installer builds it from `windows/c.cs` with the C# compiler that comes with Windows, so there's nothing else to install. It finds tabs through Windows UI Automation, by the title Claude Code gives each tab. If two tabs have the same title, or something else changed a tab's title, it briefly sets a unique title on that session's terminal to find the tab, then puts the old title back. A session in a split pane that isn't focused can't be found this way. Set `SKIP_WINDOWS=1` when installing if you don't want the helper.
+The helper is `c.exe`, in `%LOCALAPPDATA%\Programs\claude-sessions`. The installer builds it from `windows/c.cs`. It finds tabs through Windows UI Automation, by the title Claude Code gives each tab. If two tabs have the same title, or something else changed a tab's title, it briefly sets a unique title on that session's terminal to find the tab, then puts the old title back. A session in a split pane that isn't focused can't be found this way. Set `SKIP_WINDOWS=1` when installing if you don't want the helper.
+
+## Switching to an open session in Ghostty (macOS)
+
+In Ghostty 1.3 or later, picking a session marked **● open** in `c` switches to the tab it's running in, instead of resuming it a second time. That works across windows, and for sessions in split panes too. With only one match, `c csv parser` switches straight there.
+
+It uses Ghostty's AppleScript support, so there's nothing to set up. If macOS asks whether Ghostty may control Ghostty, allow it. It finds the tab by the title Claude Code gives it, and if two tabs have the same title, it briefly gives the session's terminal a unique title to tell them apart. Sessions running in another terminal app, in tmux or over ssh are resumed as before.
 
 ## Reopening sessions after a reboot
 
@@ -93,11 +120,11 @@ The installer adds `/pin` and `/unpin` to `~/.claude/commands/`. Each one may ru
 
 ## How it finds sessions
 
-It searches every session in `~/.claude/projects`: the session title (including names you set with `/rename`), the project directory, the git branch, your prompts and Claude's replies. Every word you type has to match somewhere.
+It searches every session in `~/.claude/projects`: the session title (including names you set with `/rename`), the project directory, the git branch, your prompts and Claude's replies. Every word you type has to match somewhere. In WSL it also searches the sessions of Claude Code for Windows, in `%USERPROFILE%\.claude`.
 
 Matches in the title or the directory name rank highest, and matches in Claude's replies rank lowest. Recently used sessions get a boost. Each result shows a line of context from where your words matched.
 
-Sessions marked **● open** are running in another terminal. With the Windows helper, picking one switches to its tab. Anywhere else, resuming one of those opens it a second time. **✗ dir missing** means the session's directory no longer exists.
+Sessions marked **● open** are running in another terminal. In Ghostty on macOS, and in Windows Terminal with the Windows helper, picking one switches to its tab. Anywhere else, resuming one of those opens it a second time. **✗ dir missing** means the session's directory no longer exists.
 
 ## Good to know
 

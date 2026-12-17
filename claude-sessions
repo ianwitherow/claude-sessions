@@ -12,8 +12,10 @@ Interactive mode (default) shows a picker on the terminal, or skips it when
 only one session matches, and prints
 "<cwd>\t<session-id>" to stdout, which the `c` shell function uses to cd
 into the session's directory and resume it. If the session is already open
-in a Windows Terminal tab (and the Windows helper is installed), it switches
-to that tab instead and prints nothing.
+in a Ghostty tab on macOS, or a Windows Terminal tab with the Windows helper
+installed, it switches to that tab instead and prints nothing. From WSL,
+sessions of Claude Code for Windows are included, and resume in a new
+PowerShell tab.
 -l prints the ranked list instead and exits. -s searches for the words even
 when the first one is also a command name (pin, unpin, pins, restore).
 
@@ -141,8 +143,11 @@ def parse_tail(path, entry):
 
 def load_index():
     files = {}
-    if PROJECTS.is_dir():
-        for proj in PROJECTS.iterdir():
+    win = windows_config()
+    for root in [PROJECTS] + ([win / "projects"] if win else []):
+        if not root.is_dir():
+            continue
+        for proj in root.iterdir():
             if proj.is_dir():
                 for f in proj.glob("*.jsonl"):
                     files[str(f)] = f
@@ -214,7 +219,14 @@ def pid_alive(pid, proc_start):
 
 def live_sessions():
     """Sessions with a running claude process: session id -> its pid file
-    (pid, cwd, name, status, ...)."""
+    (pid, cwd, name, status, ...). From WSL this includes sessions of Claude
+    Code for Windows, marked "windows"."""
+    live = windows_live()
+    live.update(local_live())
+    return live
+
+
+def local_live():
     live = {}
     if not LIVE.is_dir():
         return live
@@ -228,6 +240,129 @@ def live_sessions():
     return live
 
 
+# ---------------------------------------------------------------- Claude Code for Windows
+#
+# From WSL, sessions of Claude Code for Windows (run from PowerShell or cmd)
+# are searched too. They live in %USERPROFILE%\.claude. Their pid files hold
+# Windows process ids, which WSL can't check, so the Windows helper (c.exe)
+# says which ones are running.
+
+_win_config = False  # not looked up yet
+WIN_LIVE = None  # pids of running Windows sessions, once known
+_win_live_proc = None
+
+
+def windows_config():
+    """%USERPROFILE%\.claude as seen from WSL, or None."""
+    global _win_config
+    if _win_config is False:
+        _win_config = None
+        if os.environ.get("WSL_DISTRO_NAME"):
+            helper = windows_helper()
+            if helper:
+                found = [Path(helper).parents[4] / ".claude"]
+            else:
+                found = [Path(p).parent for p in glob.glob("/mnt/c/Users/*/.claude/projects")]
+            if len(found) == 1 and (found[0] / "projects").is_dir():
+                try:
+                    if found[0].resolve() != CONFIG.resolve():
+                        _win_config = found[0]
+                except OSError:
+                    pass
+    return _win_config
+
+
+def start_windows_live():
+    """Ask the Windows helper which Windows sessions are running, in the
+    background, so it overlaps with searching."""
+    global _win_live_proc
+    win, helper = windows_config(), windows_helper()
+    if WIN_LIVE is not None or _win_live_proc is not None or not win or not helper:
+        return
+    if not any((win / "sessions").glob("*.json")):
+        return
+    try:
+        _win_live_proc = subprocess.Popen([helper, "--live"], cwd="/mnt/c", stdin=subprocess.DEVNULL,
+                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    except OSError:
+        pass
+
+
+def windows_live():
+    global WIN_LIVE
+    win = windows_config()
+    if not win:
+        return {}
+    if WIN_LIVE is None:
+        start_windows_live()
+        WIN_LIVE = set()
+        if _win_live_proc:
+            try:
+                out = _win_live_proc.communicate(timeout=10)[0]
+                WIN_LIVE = {int(x) for x in out.split() if x.isdigit()}
+            except subprocess.SubprocessError:
+                _win_live_proc.kill()
+    live = {}
+    for pid in WIN_LIVE:
+        try:
+            d = json.loads((win / "sessions" / f"{pid}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        d["windows"] = True
+        live[d.get("sessionId")] = d
+    return live
+
+
+def wsl_path(p):
+    """C:\\Source\\app -> /mnt/c/Source/app"""
+    m = re.match(r"^([A-Za-z]):[\\/]*(.*)$", p)
+    return f"/mnt/{m.group(1).lower()}/" + m.group(2).replace("\\", "/") if m else None
+
+
+def cwd_exists(s):
+    path = wsl_path(s["cwd"]) if s.get("windows") else s["cwd"]
+    return bool(path) and os.path.isdir(path)
+
+
+def powershell_tab():
+    """(Windows Terminal profile, executable) to resume a Windows session in."""
+    exe, profile = "powershell.exe", None
+    for f in glob.glob("/mnt/c/Users/*/AppData/Local/Packages/Microsoft.WindowsTerminal_*/LocalState/settings.json"):
+        try:
+            profiles = json.loads(Path(f).read_text(encoding="utf-8-sig"))["profiles"]["list"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        shown = [x for x in profiles if isinstance(x, dict) and not x.get("hidden")]
+        windows_ps = [x for x in shown if "powershell.exe" in str(x.get("commandline", "")).lower()]
+        core = [x for x in shown if x.get("source") == "Windows.Terminal.PowershellCore"]
+        if windows_ps:
+            profile = windows_ps[0].get("guid")
+        elif core:
+            profile, exe = core[0].get("guid"), "pwsh.exe"
+        break
+    return profile, exe
+
+
+def resume_on_windows(s, window):
+    """Sessions of Claude Code for Windows resume there, in a new PowerShell tab."""
+    command = f"claude --resume {s['id']}"
+    wt = find_wt()
+    if not wt:
+        status(f"{BOLD}{s['title']}{RESET} is a session of Claude Code for Windows. Resume it from PowerShell:\n"
+               f"  cd '{s['cwd']}'; {command}\n")
+        return 1
+    profile, exe = powershell_tab()
+    args = [wt, "-w", "0", "new-tab"] + (["-p", profile] if profile else []) + \
+           ["-d", s["cwd"], exe, "-NoExit", "-Command", command]
+    try:
+        subprocess.run(args, cwd="/mnt/c", stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=True)
+    except (OSError, subprocess.SubprocessError) as e:
+        status(f"{RED}couldn't open a PowerShell tab:{RESET} {e}\n  cd '{s['cwd']}'; {command}\n")
+        return 1
+    status(f"{DIM}resuming{RESET} {BOLD}{s['title']}{RESET} {DIM}in a new PowerShell tab ({s['cwd']}){RESET}\n")
+    return 3 if window else 0
+
+
 def resume_dir(key, e):
     """The directory `claude --resume` has to run from: the one the
     transcript's project folder is named after."""
@@ -238,6 +373,8 @@ def resume_dir(key, e):
 
 def sessions():
     out = []
+    win = windows_config()
+    win_prefix = str(win / "projects") + os.sep if win else None
     for key, e in load_index().items():
         if not e["prompts"] or not e["id"]:
             continue
@@ -250,6 +387,7 @@ def sessions():
             "named": bool(e["custom_title"]),
             "prompts": e["prompts"], "replies": e["replies"],
             "mtime": e["mtime"],
+            "windows": bool(win_prefix) and key.startswith(win_prefix),
         })
     return out
 
@@ -367,7 +505,7 @@ def fit(text, width):
 def render_entry(i, s, terms, width, selected, live, pinned=frozenset()):
     marker = f"{CYAN}{BOLD}›{RESET}" if selected else " "
     num = f"{i + 1:>2}"
-    meta_bits = [short_path(s["cwd"])]
+    meta_bits = [short_path(s["cwd"])] + (["Windows"] if s.get("windows") else [])
     if s["branch"] and s["branch"] not in ("main", "master"):
         meta_bits.append(s["branch"])
     meta_bits.append(ago(s["mtime"]))
@@ -380,7 +518,7 @@ def render_entry(i, s, terms, width, selected, live, pinned=frozenset()):
     if s["id"] in live:
         flags += f" {GREEN}● open{RESET}"
         plain += 7
-    if not os.path.isdir(s["cwd"]):
+    if not cwd_exists(s):
         flags += f" {RED}✗ dir missing{RESET}"
         plain += 14
     title = fit(s["title"], max(10, width - 6 - plain))
@@ -740,13 +878,18 @@ def cmd_restore(args):
     save_pins([p for p in pins if p in keep])  # same order as before
     return 1 if failed else 0
 
-# ---------------------------------------------------------------- open sessions (Windows)
+# ---------------------------------------------------------------- open sessions
 #
-# The Windows helper (windows/c.cs, installed as c.exe) brings the Windows
-# Terminal tab a session is running in to the front. It finds the tab by its
-# title, which Claude Code sets to "<status> <session name>". When that isn't
-# enough (two tabs with the same title, or something else retitled the tab),
-# it asks us to give the session's terminal a unique title for a moment.
+# Picking a session that's already running switches to its terminal tab
+# instead of resuming it a second time. Tabs are found by their title, which
+# Claude Code sets to "<status> <session name>". When that isn't enough (two
+# tabs with the same title, or something else retitled the tab), the
+# session's terminal gets a unique title for a moment, and the tab showing it
+# is the one.
+#
+# In Windows Terminal (from WSL) the Windows helper (windows/c.cs, installed
+# as c.exe) does the switching. In Ghostty on macOS it's done with Ghostty's
+# AppleScript support.
 
 
 def windows_helper():
@@ -757,32 +900,53 @@ def windows_helper():
 
 
 def switch_to(s, info):
-    """Bring the tab an open session is running in to the front. Only works
-    in Windows Terminal, with the Windows helper installed."""
+    """Bring the tab an open session is running in to the front. Works in
+    Windows Terminal with the Windows helper installed, and in Ghostty on
+    macOS."""
+    name = info.get("name") or s["title"]
+    if sys.platform == "darwin":
+        return switch_in_ghostty(int(info["pid"]), name)
     helper = windows_helper()
     if not helper:
         return False
     try:
-        r = subprocess.run([helper, "--focus", str(info["pid"]), info.get("name") or s["title"]],
+        r = subprocess.run([helper, "--focus", str(info["pid"]), name] + (["--windows"] if info.get("windows") else []),
                            cwd="/mnt/c", stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return False
+    if r.returncode == 4:
+        status(f"{BOLD}{s['title']}{RESET} is open in a Windows Terminal window running as administrator. "
+               f"Windows doesn't let other programs switch tabs there, unless it's the window's current tab.\n")
+        info["explained"] = True
     return r.returncode == 0
+
+
+def tty_of(pid):
+    """The terminal device a process is running in, or None."""
+    if os.path.isdir("/proc"):
+        for fd in (1, 2, 0):
+            try:
+                tty = os.readlink(f"/proc/{pid}/fd/{fd}")
+            except OSError:
+                continue
+            if tty.startswith("/dev/pts/"):
+                return tty
+        return None
+    try:
+        r = subprocess.run(["ps", "-o", "tty=", "-p", str(pid)], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    tty = "/dev/" + r.stdout.strip()
+    return tty if re.fullmatch(r"/dev/tty\w+", tty) and os.path.exists(tty) else None
 
 
 def set_title(pid, text):
     """Set the terminal title of a running claude process by writing the
     escape sequence straight to its terminal."""
-    if pid not in {int(d["pid"]) for d in live_sessions().values()}:
+    if pid not in {int(d["pid"]) for d in local_live().values()}:
         raise ValueError(f"{pid} isn't a running Claude session")
-    for fd in (1, 2, 0):
-        try:
-            tty = os.readlink(f"/proc/{pid}/fd/{fd}")
-        except OSError:
-            continue
-        if tty.startswith("/dev/pts/"):
-            break
-    else:
+    tty = tty_of(pid)
+    if not tty:
         raise ValueError(f"{pid} isn't running in a terminal")
     text = re.sub(r"[\x00-\x1f\x7f]", "", text)[:200]
     out = os.open(tty, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
@@ -790,6 +954,111 @@ def set_title(pid, text):
         os.write(out, f"\x1b]0;{text}\x07".encode())
     finally:
         os.close(out)
+
+
+def tab_name(title):
+    """A tab title without the status symbol Claude Code puts in front."""
+    head, _, rest = title.partition(" ")
+    if rest and len(head) <= 2 and not any(ch.isalnum() for ch in head):
+        return rest
+    return title
+
+
+# With an ID, focuses that terminal. Without one, lists every terminal
+# (split panes too) as "id<TAB>title" lines. Does nothing if Ghostty isn't
+# running, rather than starting it.
+GHOSTTY_TERMINALS = """on run argv
+    if application "Ghostty" is not running then return ""
+    tell application "Ghostty"
+        if (count of argv) > 0 then
+            repeat with t in terminals
+                if (id of t) is (item 1 of argv) then
+                    focus t
+                    activate
+                    return "ok"
+                end if
+            end repeat
+            return ""
+        end if
+        set ids to id of every terminal
+        set names to name of every terminal
+    end tell
+    set out to {}
+    repeat with i from 1 to count of ids
+        set end of out to (item i of ids) & tab & (item i of names)
+    end repeat
+    set AppleScript's text item delimiters to linefeed
+    return out as text
+end run
+"""
+
+
+def ghostty(*args):
+    # The first time, macOS may ask whether Ghostty can control Ghostty,
+    # so leave time to answer that.
+    r = subprocess.run(["osascript", "-", *args], input=GHOSTTY_TERMINALS,
+                       capture_output=True, text=True, timeout=120)
+    if r.returncode:
+        raise RuntimeError(r.stderr.strip() or f"osascript exited with {r.returncode}")
+    return r.stdout.strip("\n")
+
+
+def ghostty_terminals():
+    rows = (line.split("\t", 1) for line in ghostty().splitlines())
+    return [(r[0], r[1]) for r in rows if len(r) == 2]
+
+
+def in_ghostty(pid):
+    """True if the process was started by Ghostty, found by walking up its
+    parents. Sessions in other terminals, tmux or over ssh aren't."""
+    try:
+        r = subprocess.run(["ps", "-axo", "pid=,ppid=,comm="], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    parent, command = {}, {}
+    for line in r.stdout.splitlines():
+        f = line.split(None, 2)
+        if len(f) == 3 and f[0].isdigit() and f[1].isdigit():
+            parent[int(f[0])], command[int(f[0])] = int(f[1]), f[2]
+    seen = set()
+    while pid in parent and pid > 1 and pid not in seen:
+        seen.add(pid)
+        if os.path.basename(command[pid]).lower() == "ghostty":
+            return True
+        pid = parent[pid]
+    return False
+
+
+def switch_in_ghostty(pid, name):
+    if not in_ghostty(pid):
+        return False
+    try:
+        terminals = ghostty_terminals()
+        hits = [tid for tid, title in terminals if tab_name(title) == name]
+        target = hits[0] if len(hits) == 1 else find_by_title(pid, name, dict(terminals))
+        return bool(target) and ghostty(target) == "ok"
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
+        if "-1743" in str(e):  # not allowed to send Apple events
+            status(f"{DIM}Couldn't switch tabs: allow Ghostty to control Ghostty in System Settings > "
+                   f"Privacy & Security > Automation.{RESET}\n")
+        return False
+
+
+def find_by_title(pid, name, before):
+    """Give the session's terminal a unique title, see which Ghostty
+    terminal shows it, then put the old title back."""
+    marker = "c-" + os.urandom(6).hex()
+    set_title(pid, marker)
+    found = None
+    try:
+        deadline = time.time() + 3
+        while not found and time.time() < deadline:
+            time.sleep(0.05)
+            found = next((tid for tid, title in ghostty_terminals() if title == marker), None)
+    finally:
+        old = before.get(found) if found else None
+        set_title(pid, old if old and old != marker else f"\u2733 {name}")
+    return found
 
 
 def one_line(text):
@@ -818,16 +1087,20 @@ def running_matches(args):
     rows = ["focus" if len(running) == 1 else "choose"]
     for _, s in running:
         d = live[s["id"]]
-        detail = [short_path(s["cwd"]), ago(s["mtime"])] + (["working"] if d.get("status") == "busy" else [])
+        detail = [short_path(s["cwd"])] + (["Windows"] if d.get("windows") else []) + [ago(s["mtime"])]
+        detail += ["working"] if d.get("status") == "busy" else []
         rows.append("\t".join(one_line(x) for x in (
-            d["pid"], d.get("name") or s["title"], s["title"], " · ".join(detail), s["id"])))
+            d["pid"], d.get("name") or s["title"], s["title"], " · ".join(detail), s["id"],
+            "w" if d.get("windows") else "")))
     return rows
 
 
 def serve():
     """Answer the Windows helper, one request per line on stdin:
-    run<TAB>words..., title<TAB>pid<TAB>text, or ping. Each answer is some
-    lines and then an empty line."""
+    run<TAB>words..., title<TAB>pid<TAB>text, live<TAB>pid,pid,... (the
+    running Windows sessions, sent before each run), or ping. Each answer is
+    some lines and then an empty line."""
+    global WIN_LIVE
     while True:
         raw = sys.stdin.buffer.readline()
         if not raw:
@@ -838,6 +1111,9 @@ def serve():
                 reply = running_matches(req[1:])
             elif req[0] == "title" and len(req) >= 3:
                 set_title(int(req[1]), req[2])
+                reply = ["ok"]
+            elif req[0] == "live":
+                WIN_LIVE = {int(x) for x in (req[1] if len(req) > 1 else "").split(",") if x.strip().isdigit()}
                 reply = ["ok"]
             elif req[0] == "ping":
                 reply = ["ok"]
@@ -875,6 +1151,7 @@ def main(argv):
         else:
             terms.extend(w.lower() for w in a.split() if w)
 
+    start_windows_live()
     results = rank(sessions(), terms)
     if not results:
         print(f"no sessions match: {' '.join(terms)}", file=sys.stderr)
@@ -891,6 +1168,13 @@ def main(argv):
         # already open in another tab: go there instead of resuming it twice
         status(f"{DIM}switched to{RESET} {BOLD}{choice['title']}{RESET} {DIM}(already open){RESET}\n")
         return 3 if window else 0
+    if choice.get("windows"):
+        if choice["id"] in live:
+            if not live[choice["id"]].get("explained"):
+                status(f"{BOLD}{choice['title']}{RESET} is already open in Claude Code for Windows, "
+                       f"but its tab couldn't be found.\n")
+            return 1  # rather than open it a second time
+        return resume_on_windows(choice, window)
     status(resuming_line(choice, live))
     print(f"{choice['cwd']}\t{choice['id']}")
     return 0
