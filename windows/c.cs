@@ -16,6 +16,8 @@
 //   c --focus PID NAME [--windows]
 //                          bring the tab running that claude process to the front
 //                          (--windows: it's Claude Code for Windows, not WSL)
+//   c --elevated           exit 0 if this runs as administrator, 1 if not
+//   c --in-tray ARGS...    have the tray helper handle ARGS (5 if it isn't running)
 //   c --live               print the pids of running Claude Code for Windows sessions
 //                          ("PID admin" for one running as administrator)
 //   c --tabs               list Windows Terminal tabs as "window<TAB>position<TAB>title"
@@ -385,6 +387,16 @@ static class Terminal
         return title;
     }
 
+    // Windows doesn't let a normal program bring a window that runs as
+    // administrator to the front, or restore it from minimized.
+    public static bool OutOfReach(IntPtr hwnd)
+    {
+        uint pid;
+        Native.GetWindowThreadProcessId(hwnd, out pid);
+        return pid != 0 && WindowsSessions.Elevated((int)pid) &&
+               !WindowsSessions.Elevated(Process.GetCurrentProcess().Id);
+    }
+
     public static void Show(Tab t)
     {
         if (t.Item != null)
@@ -674,6 +686,16 @@ static class Program
             if (args.Length < 3 || !int.TryParse(args[1], out pid)) return 2;
             return WindowsSessions.SetTitle(pid, args[2]) ? 0 : 1;
         }
+        if (first == "--elevated")
+            return WindowsSessions.Elevated(Process.GetCurrentProcess().Id) ? 0 : 1;
+        if (first == "--in-tray")
+        {
+            // Have the tray helper do it, not this process: the helper doesn't
+            // run as administrator, so the windows it opens don't either.
+            // 5: it isn't running.
+            int code = Forward(args.Skip(1).ToArray());
+            return code >= 0 ? code : 5;
+        }
         if (first == "--start")
         {
             if (Forward(new[] { "--ping" }) < 0)
@@ -760,7 +782,7 @@ static class Program
             if (args.Length < 3 || !int.TryParse(args[1], out pid)) return 2;
             bool windows = args.Skip(3).Contains("--windows");
             if (Focus(backend, pid, args[2], windows)) return 0;
-            return windows && WindowsSessions.Elevated(pid) ? 4 : 1;  // 4: it's in an administrator window
+            return adminWindow || (windows && WindowsSessions.Elevated(pid)) ? 4 : 1;  // 4: it's in an administrator window
         }
         bool all = false;
         var words = new List<string>();
@@ -813,9 +835,9 @@ static class Program
                 if (pick != null)
                 {
                     if (Focus(backend, pick.Pid, pick.Name, pick.Windows)) return 0;
-                    if (pick.Windows && WindowsSessions.Elevated(pick.Pid))
+                    if (adminWindow || (pick.Windows && WindowsSessions.Elevated(pick.Pid)))
                         Tell("“" + pick.Title + "” is open in a Windows Terminal window running as administrator. " +
-                             "Windows doesn't let other programs switch tabs there, unless it's the window's current tab.");
+                             "Windows doesn't let other programs bring that window to the front or switch its tabs.");
                     else
                         Tell("“" + pick.Title + "” is open, but its Windows Terminal tab couldn't be found. " +
                              "It may be in a split pane or another terminal app.");
@@ -832,16 +854,15 @@ static class Program
         return 0;
     }
 
+    // Set by Focus when the tab is in an administrator window it can't reach.
+    [ThreadStatic] static bool adminWindow;
+
     static bool Focus(Backend backend, int pid, string name, bool windows)
     {
+        adminWindow = false;
         var tabs = Terminal.Tabs();
         var named = tabs.Where(t => Terminal.SessionName(t.Name) == name).ToList();
-        if (named.Count == 1)
-        {
-            if (dryRun) Console.WriteLine("would switch to the tab titled " + named[0].Name);
-            else Terminal.Show(named[0]);
-            return true;
-        }
+        if (named.Count == 1) return Show(named[0], "the tab titled " + named[0].Name);
         if (dryRun)
             Console.WriteLine(named.Count + " tabs are titled " + name + "; marking pid " + pid + "'s terminal to find it");
         // Not sure which tab it is: give the session's terminal a unique title
@@ -860,10 +881,27 @@ static class Program
             hit = tabs.FirstOrDefault(t => t.CurrentName() == marker);
             if (hit == null) Thread.Sleep(50);
         }
-        if (dryRun) Console.WriteLine(hit != null ? "would switch to the tab that took the marker: " + hit.Name : "no tab took the marker");
-        else if (hit != null) Terminal.Show(hit);
-        SetTitle(backend, pid, windows, hit != null ? hit.Name : "\u2733 " + name);  // put it back
-        return hit != null;
+        string found = hit != null ? hit.Name : null;
+        SetTitle(backend, pid, windows, found ?? "\u2733 " + name);  // put it back
+        if (hit == null)
+        {
+            if (dryRun) Console.WriteLine("no tab took the marker");
+            return false;
+        }
+        return Show(hit, "the tab that took the marker: " + found);
+    }
+
+    static bool Show(Tab tab, string what)
+    {
+        if (Terminal.OutOfReach(tab.Hwnd))
+        {
+            adminWindow = true;
+            if (dryRun) Console.WriteLine("found " + what + ", but its window runs as administrator, so it can't be brought to the front");
+            return false;
+        }
+        if (dryRun) Console.WriteLine("would switch to " + what);
+        else Terminal.Show(tab);
+        return true;
     }
 
     // WSL sessions get their title from the WSL side, which writes to the

@@ -95,7 +95,7 @@ The commands work here too: `c restore`, `c pins`, `c pin all` and `c ?` each op
 
 The same switching happens in the terminal: when you pick a session marked **● open** in `c`, it goes to that session's tab instead of resuming it a second time.
 
-Sessions from Claude Code for Windows are marked **Windows** in the list. Picking one that's closed resumes it in a new PowerShell tab. If you run Claude Code in a Windows Terminal window as administrator, the helper can only switch to that window's current tab, because Windows doesn't let other programs look inside administrator windows.
+Sessions from Claude Code for Windows are marked **Windows** in the list. Picking one that's closed resumes it in a new PowerShell tab. If a session is in a Windows Terminal window running as administrator, the helper tells you so instead of switching: Windows doesn't let other programs bring an administrator window to the front or look at its tabs.
 
 A small helper runs in the tray and keeps WSL ready, so a jump takes a fraction of a second. Without it, each search takes a second or two longer. Left-click the tray icon to list your open sessions. The helper starts when you sign in to Windows.
 
@@ -136,7 +136,7 @@ Sessions that are already running are skipped, and so are sessions whose folder 
 
 `c restore` opens tabs in **Windows Terminal** (from WSL) and **Ghostty** (on macOS). Anywhere else, it prints the command for each session so you can paste them into tabs yourself.
 
-On Windows, `/pin all` from WSL also pins sessions of Claude Code for Windows, and `c restore` reopens them in PowerShell tabs. Sessions that ran as administrator come back in a new administrator window, after Windows asks you to allow it (once per window). Windows doesn't let other programs see the tabs of an administrator window, only the one that's showing. So `/pin all` can't tell the order of the other tabs, or which of several administrator windows they were in. They come back in the first administrator window.
+On Windows, `/pin all` from WSL also pins sessions of Claude Code for Windows, and `c restore` reopens them in PowerShell tabs. Sessions that ran as administrator come back in a new administrator window, after Windows asks you to allow it (once per window). Everything else comes back in normal windows, even when `c restore` itself runs as administrator (say, through `wsl.exe` from an administrator PowerShell): it then hands the job to the tray helper. Windows doesn't let other programs see the tabs of an administrator window, only the one that's showing. So `/pin all` can't tell the order of the other tabs, or which of several administrator windows they were in. They come back in the first administrator window.
 
 `/pin all` can't see split panes either, apart from the active pane of each tab. A session it can't place gets no window number, so it opens in the window you run `c restore` from.
 
