@@ -7,6 +7,9 @@
 //
 //   c [-a] [words...[!]]   search (-a: skip open sessions, always open a terminal;
 //                          a ! at the end: no choosing, take the best match)
+//   c restore, c pins, c pin all, c unpin N, c ?
+//                          run that command in a new terminal window
+//   c -s words             search, even when the first word is one of those
 //   c --tray               stay in the tray and keep WSL ready, so searches are instant
 //   c --start              start the tray helper in the background (if it isn't running)
 //   c --quit               close the tray helper
@@ -766,6 +769,20 @@ static class Program
             if (a == "-a" || a == "--all") all = true;
             else if (a != "-n" && a != "--dry-run" && a.Trim() != "") words.Add(a);
         }
+        if (words.Count > 0 && Commands.Contains(words[0].ToLowerInvariant()))
+        {
+            // c restore, c pins and the like run in a terminal window, where
+            // their output shows (and restore opens its tabs).
+            string c = "c" + string.Concat(words.Select(w => " " + Cmd.Sh(w)));
+            if (dryRun)
+            {
+                Console.WriteLine("would open a terminal running: " + c);
+                return 0;
+            }
+            OpenTerminal(cfg, c + " || true && exec " + Cmd.Sh(cfg.Shell));
+            return 0;
+        }
+        if (words.Count > 0 && words[0] == "-s") words.RemoveAt(0);  // search, even for a command word
         if (!all)
         {
             backend.Ask("live", string.Join(",", WindowsSessions.Running()));
@@ -808,7 +825,7 @@ static class Program
         }
         if (dryRun)
         {
-            Console.WriteLine("would open a terminal running: c " + string.Join(" ", words.Select(Cmd.Sh)));
+            Console.WriteLine("would open a terminal searching: c --window " + string.Join(" ", words.Select(Cmd.Sh)));
             return 0;
         }
         OpenSearch(cfg, words);
@@ -865,13 +882,20 @@ static class Program
         return false;
     }
 
+    static readonly string[] Commands = { "restore", "pins", "pin", "unpin", "-h", "--help", "?" };
+
     static void OpenSearch(Config cfg, List<string> words)
     {
         // c --window exits 3 after switching to an open session's tab, and 130
         // when cancelled: close the window then. Otherwise leave a shell open.
         string sh = Cmd.Sh(cfg.Shell);
         string c = "c --window" + string.Concat(words.Select(w => " " + Cmd.Sh(w)));
-        string command = c + " && exec " + sh + " || [ $? -eq 3 -o $? -eq 130 ] || exec " + sh;
+        OpenTerminal(cfg, c + " && exec " + sh + " || [ $? -eq 3 -o $? -eq 130 ] || exec " + sh);
+    }
+
+    // A new Windows Terminal window running a command in the WSL shell.
+    static void OpenTerminal(Config cfg, string command)
+    {
         var args = new List<string> { "-w", "new", "new-tab" };
         if (cfg.Profile != "") { args.Add("-p"); args.Add(cfg.Profile); }
         args.AddRange(new[] { "--title", "Claude sessions", "wsl.exe" });

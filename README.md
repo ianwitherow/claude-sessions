@@ -91,6 +91,8 @@ c csv parser
 
 Type just `c` to list every open session. End with `!` (`c csv parser!`) to skip any list and go straight to the best match, whether it's open or not. Add `-a` (`c -a csv parser`) to skip open sessions and always open the picker.
 
+The commands work here too: `c restore`, `c pins`, `c pin all` and `c ?` each open a terminal window and run there. After a reboot, Win+R `c restore` brings your pinned sessions back without opening a terminal first. Add `-s` (`c -s restore`) to search for one of these words instead.
+
 The same switching happens in the terminal: when you pick a session marked **● open** in `c`, it goes to that session's tab instead of resuming it a second time.
 
 Sessions from Claude Code for Windows are marked **Windows** in the list. Picking one that's closed resumes it in a new PowerShell tab. If you run Claude Code in a Windows Terminal window as administrator, the helper can only switch to that window's current tab, because Windows doesn't let other programs look inside administrator windows.
