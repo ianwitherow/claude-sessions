@@ -127,7 +127,7 @@ On Windows, `/pin all` from WSL also pins sessions of Claude Code for Windows, a
 
 `/pin all` can't see split panes either, apart from the active pane of each tab. A session it can't place gets no window number, so it opens in the window you run `c restore` from.
 
-The installer adds `/pin` and `/unpin` to `~/.claude/commands/`. Each one may run only its own `claude-sessions pin` or `claude-sessions unpin` command without asking. Set `SKIP_COMMANDS=1` when installing if you don't want them. Pins are kept in `~/.local/share/claude-sessions/pins.json`.
+The installer adds `/pin` and `/unpin` to `~/.claude/commands/`, and in WSL to Claude Code for Windows too (`%USERPROFILE%\.claude\commands`), where they run the same script through `wsl.exe`. Each one may run only its own `claude-sessions pin` or `claude-sessions unpin` command without asking. Set `SKIP_COMMANDS=1` when installing if you don't want them. Pins are kept in `~/.local/share/claude-sessions/pins.json`.
 
 ## How it finds sessions
 

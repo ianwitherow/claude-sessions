@@ -34,6 +34,26 @@ if [ -z "${SKIP_COMMANDS:-}" ]; then
     sed "s|@CLAUDE_SESSIONS@|$bin/claude-sessions|g" "$here/commands/$name.md" > "$target"
     echo "Installed the /$name command ($target)"
   done
+
+  # In WSL, Claude Code for Windows gets them too. They run this same script
+  # through wsl.exe. The extra / at the front stops Git Bash, which Claude
+  # Code for Windows runs commands in, from turning the path into a Windows one.
+  if [ -n "${WSL_DISTRO_NAME:-}" ]; then
+    set -- /mnt/c/Users/*/.claude/projects
+    if [ $# -eq 1 ] && [ -d "$1" ]; then
+      wincmds=$(dirname "$1")/commands
+      mkdir -p "$wincmds"
+      for name in pin unpin; do
+        target=$wincmds/$name.md
+        if [ -f "$target" ] && ! grep -q "claude-sessions" "$target"; then
+          echo "Skipped /$name for Claude Code for Windows: $target already exists and isn't from claude-sessions"
+          continue
+        fi
+        sed "s|@CLAUDE_SESSIONS@|wsl.exe -d $WSL_DISTRO_NAME -e /$bin/claude-sessions|g" "$here/commands/$name.md" > "$target"
+        echo "Installed the /$name command for Claude Code for Windows ($target)"
+      done
+    fi
+  fi
 fi
 
 case $(basename "${SHELL:-}") in
