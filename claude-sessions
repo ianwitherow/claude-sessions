@@ -1449,7 +1449,45 @@ def serve():
 # ---------------------------------------------------------------- main
 
 
+HELP = """\
+{b}c{r} - find a Claude Code session and resume it, or switch to its tab if it's open
+
+  {b}c words{r}            search your sessions and pick one (opens directly if only one matches)
+  {b}c words!{r}           skip the list and take the best match
+  {b}c{r}                  pick from your recent sessions
+  {b}c -l words{r}         just print the matches
+  {b}c words -- args{r}    pass anything after -- to claude, as in: c api -- --model sonnet
+  {b}c -s words{r}         search, even when the first word is one of the commands below
+{winr}
+{b}Reopening sessions after a reboot{r}
+  {b}c pin all{r}          pin every open session, remembering its window and tab
+  {b}c pins{r}             list pinned sessions
+  {b}c unpin 2{r}          remove pin number 2
+  {b}c restore{r}          reopen pinned sessions in new tabs and windows (-n to preview)
+
+{b}Inside a Claude session{r}
+  {b}/pin{r}               pin this session (it reopens once, then unpins)
+  {b}/pin 2{r}             pin it into window 2
+  {b}/pin all{r}           pin every open session
+  {b}/pin sticky{r}        keep it pinned after every restore
+  {b}/unpin{r}             unpin this session
+
+In the list: up/down or j/k to move, enter to resume, 1-9 to pick, esc or q to cancel.
+Sessions marked {g}● open{r} are already running: picking one switches to its tab.
+"""
+
+
+def print_help():
+    winr = "  Win+R c words      the same from anywhere in Windows\n" if os.environ.get("WSL_DISTRO_NAME") else ""
+    color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    print(HELP.format(b=BOLD if color else "", g=GREEN if color else "", r=RESET if color else "",
+                      winr=winr), end="")
+
+
 def main(argv):
+    if argv and argv[0] in ("-h", "--help", "?"):
+        print_help()
+        return 0
     if argv and argv[0] in COMMANDS:
         return {"pin": cmd_pin, "unpin": cmd_unpin, "pins": cmd_pins, "restore": cmd_restore}[argv[0]](argv[1:])
     if argv and argv[0] == "--serve":
@@ -1467,8 +1505,8 @@ def main(argv):
             limit = int(next(it, "20"))
         elif a in ("-s", "--search"):
             pass  # only stops the first word being read as a command
-        elif a in ("-h", "--help"):
-            print(__doc__.strip())
+        elif a in ("-h", "--help", "?"):
+            print_help()
             return 0
         else:
             terms.extend(w.lower() for w in a.split() if w)

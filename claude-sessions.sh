@@ -5,6 +5,7 @@
 #   c csv import             every word has to match (title, path, branch, prompts, replies)
 #   c                        pick from the most recent sessions
 #   c -l invoice             just print the ranked list
+#   c -h  or  c ?            show a short summary of the commands
 #   c foo -- --model sonnet  anything after -- goes to claude
 #   c pins                   list sessions pinned with /pin
 #   c pin all                pin every open session, remembering its window
@@ -27,7 +28,7 @@ function c {
     elif [ "$arg" = "--" ]; then
       rest=1
     else
-      case $arg in -l|--list|-h|--help) list=1 ;; esac
+      case $arg in -l|--list|-h|--help|'?') list=1 ;; esac
       words+=("$arg")
     fi
   done
@@ -47,3 +48,9 @@ function c {
   fi
   cd -- "$dir" && claude --resume "$id" "${extra[@]}"
 }
+
+# Its words are never file names, so don't let zsh expand ? or * in them
+# (`c ?` would otherwise fail with "no matches found").
+if [ -n "${ZSH_VERSION:-}" ]; then
+  alias c='noglob c'
+fi

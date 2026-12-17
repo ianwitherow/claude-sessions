@@ -59,6 +59,7 @@ If you already have a `c` command or alias (check with `type c`), rename the fun
 | `c csv import!` | Ends with `!`: skips the list and opens the best match straight away |
 | `c` | Shows your most recent sessions |
 | `c -l invoice` | Prints the list without the picker |
+| `c -h` or `c ?` | Shows a short summary of the commands |
 | `c -n 50 invoice` | Shows up to 50 results instead of 20 |
 | `c foo -- --model sonnet` | Passes everything after `--` on to `claude` |
 
