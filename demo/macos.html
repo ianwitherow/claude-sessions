@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>c in Ghostty</title>
+<style>
+@font-face { font-family: "UI"; src: url("fonts/Helvetica.ttf"); font-weight: 400; }
+@font-face { font-family: "UI"; src: url("fonts/Helvetica-Bold.ttf"); font-weight: 600 700; }
+@font-face { font-family: "Symbols"; src: url("fonts/seguisym.ttf"); }
+@font-face { font-family: "Mono"; src: url("fonts/Meslo.ttf"); }
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 1280px; height: 720px; overflow: hidden; background: #000; }
+body { font-family: "UI", "Symbols", sans-serif; -webkit-font-smoothing: antialiased; }
+#viewport { position: absolute; inset: 0; overflow: hidden; }
+#screen { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; transform-origin: 0 0; overflow: hidden; }
+
+#wall { position: absolute; inset: 0;
+  background:
+    radial-gradient(ellipse 70% 60% at 20% 85%, rgba(255, 120, 90, .55), transparent 70%),
+    radial-gradient(ellipse 60% 70% at 85% 25%, rgba(90, 110, 255, .6), transparent 70%),
+    radial-gradient(ellipse 50% 50% at 55% 60%, rgba(190, 80, 200, .45), transparent 70%),
+    linear-gradient(170deg, #1b1446 0%, #3a1f5e 50%, #1d2b5c 100%); }
+
+#menubar { position: absolute; z-index: 200; left: 0; right: 0; top: 0; height: 26px; display: flex; align-items: center;
+  padding: 0 14px; color: #fff; font-size: 13px; background: rgba(20, 10, 40, .25); backdrop-filter: blur(20px); }
+#menubar .l { display: flex; gap: 20px; align-items: center; }
+#menubar b { font-weight: 700; }
+#menubar .r { margin-left: auto; display: flex; gap: 16px; align-items: center; }
+.bat { width: 24px; height: 11px; border: 1.2px solid rgba(255, 255, 255, .85); border-radius: 3px; padding: 1px; position: relative; }
+.bat::before { content: ""; display: block; height: 100%; width: 78%; background: #fff; border-radius: 1px; }
+.bat::after { content: ""; position: absolute; right: -3.5px; top: 3px; width: 1.5px; height: 4px; background: rgba(255, 255, 255, .85); border-radius: 0 1px 1px 0; }
+
+#dock { position: absolute; z-index: 150; left: 50%; bottom: 8px; transform: translateX(-50%); height: 64px; padding: 7px 9px;
+  display: flex; gap: 8px; border-radius: 22px; background: rgba(255, 255, 255, .16); border: 1px solid rgba(255, 255, 255, .22);
+  backdrop-filter: blur(24px); }
+.app { width: 50px; height: 50px; border-radius: 12px; position: relative; display: grid; place-items: center; }
+.app.on::after { content: ""; position: absolute; bottom: -5px; left: 50%; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: rgba(255, 255, 255, .8); }
+.a1 { background: linear-gradient(160deg, #6fd1ff, #1b6fe8); }
+.a2 { background: linear-gradient(160deg, #ffffff, #d6dbe3); }
+.a2::before { content: ""; width: 26px; height: 26px; border-radius: 50%; border: 3px solid #1e90ff; }
+.a3 { background: linear-gradient(160deg, #ffe58a, #ffb31a); }
+.a4 { background: linear-gradient(160deg, #7ef29a, #19b14a); }
+.a5 { background: linear-gradient(160deg, #2d2f36, #111216); border: 1px solid #4a4d57; color: #e6e6e6; font: 700 15px "Mono", monospace; }
+.a6 { background: linear-gradient(160deg, #ff8a8a, #e6304f); }
+
+/* Ghostty */
+.gw { position: absolute; border-radius: 14px; overflow: hidden; background: #282c34; border: 1px solid rgba(255, 255, 255, .14);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, .55), 0 2px 10px rgba(0, 0, 0, .35); }
+.gw .titlebar { height: 30px; position: relative; display: flex; align-items: center; justify-content: center; color: #e4e4e4;
+  font-size: 13px; font-weight: 600; }
+.gw .lights { position: absolute; left: 13px; top: 9px; display: flex; gap: 8px; }
+.gw .lights i { width: 12px; height: 12px; border-radius: 50%; }
+.gw .lights i:nth-child(1) { background: #ff5f57; } .gw .lights i:nth-child(2) { background: #febc2e; } .gw .lights i:nth-child(3) { background: #28c840; }
+.gw.inactive .lights i { background: #4b4f57 !important; }
+.gw.inactive .titlebar { color: #9a9ea6; }
+.gw .tabbar { height: 28px; display: flex; background: #1f2329; border-top: 1px solid rgba(0, 0, 0, .35); border-bottom: 1px solid rgba(0, 0, 0, .35); }
+.gw .tab { flex: 1; display: grid; place-items: center; font-size: 12px; color: #9298a2; position: relative; white-space: nowrap; overflow: hidden; padding: 0 22px; }
+.gw .tab + .tab { border-left: 1px solid rgba(255, 255, 255, .08); }
+.gw .tab.sel { background: #2e333c; color: #f2f2f2; }
+.gw .tab .glow { position: absolute; inset: 1px; border-radius: 6px; pointer-events: none; }
+.gw .tab .tt { overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.gw .newtab { width: 32px; display: grid; place-items: center; color: #9298a2; font-size: 16px; border-left: 1px solid rgba(255, 255, 255, .08); }
+.gw .term { position: absolute; left: 0; right: 0; top: 58px; bottom: 0; padding: 8px 12px; overflow: hidden;
+  font: 11.5px/16px "Mono", "Symbols", monospace; color: #e6e6e6; }
+.gw .ring { position: absolute; inset: 0; border-radius: 14px; pointer-events: none; }
+
+.ln { white-space: pre-wrap; padding-left: 2ch; text-indent: -2ch; min-height: 16px; }
+.plain { padding-left: 0; text-indent: 0; }
+.cc-u { background: #343a45; color: #f4f4f4; margin: 6px 0 6px -12px; padding-left: calc(2ch + 12px); padding-right: 12px; }
+.cc-pr { color: #a0a6b0; }
+.cc-a { color: #ececec; margin-top: 6px; }
+.cc-dim { color: #8d939e; }
+.cc-busy { color: #e08a6a; margin-top: 6px; }
+.cc-rule { border-top: 1px solid #5a606b; margin: 10px 0 2px; }
+.cc-rule + .ln + .cc-rule { margin: 2px 0 2px; }
+.cur { display: inline-block; width: 7px; height: 15px; vertical-align: -3px; background: #e6e6e6; }
+.gw.inactive .cur { background: transparent; box-shadow: inset 0 0 0 1px #c8c8c8; }
+.c-dim { color: #8d939e; } .c-b { color: #fff; font-weight: 700; } .c-sel { color: #56d4dd; font-weight: 700; }
+.c-mag { color: #d38aea; } .c-green { color: #7fd88f; } .c-hl { color: #f3e48c; font-weight: 700; }
+.c-cyan { color: #56b6c2; } .c-prompt { color: #c678dd; }
+
+#cursor { position: absolute; z-index: 300; left: 0; top: 0; width: 20px; height: 28px; transform-origin: 2px 2px; }
+
+#caption { position: absolute; left: 50%; top: 40px; transform: translateX(-50%); padding: 9px 20px; border-radius: 22px;
+  background: rgba(16, 16, 22, .84); color: #fff; font-size: 18px; white-space: nowrap; box-shadow: 0 6px 24px rgba(0, 0, 0, .35);
+  border: 1px solid rgba(255, 255, 255, .12); opacity: 0; }
+#caption code { font: 17px "Mono", monospace; color: #ffb38f; }
+#keys { position: absolute; right: 44px; bottom: 92px; transform-origin: 100% 100%; display: flex; align-items: center; gap: 8px; opacity: 0; }
+#keys .key { min-width: 46px; height: 46px; padding: 0 14px; border-radius: 10px; background: rgba(250, 250, 250, .95); color: #111;
+  font: 600 18px "UI", "Symbols"; display: grid; place-items: center; box-shadow: 0 4px 0 #a9a9a9, 0 10px 24px rgba(0, 0, 0, .4); }
+#end { position: absolute; inset: 0; background: rgba(14, 8, 30, .8); backdrop-filter: blur(5px); display: grid; place-items: center; opacity: 0; }
+#end div { text-align: center; color: #fff; }
+#end h1 { font: 700 46px "UI"; letter-spacing: -.5px; }
+#end p { font-size: 20px; color: #d8d2ea; margin-top: 10px; }
+#end code { display: inline-block; margin-top: 26px; font: 18px "Mono", monospace; color: #ffb38f; }
+</style>
+</head>
+<body>
+<div id="viewport">
+  <div id="screen">
+    <div id="wall"></div>
+    <div id="menubar">
+      <div class="l"><b>Ghostty</b><span>File</span><span>Edit</span><span>View</span><span>Window</span><span>Help</span></div>
+      <div class="r"><div class="bat"></div><span>Wed Dec 16&nbsp;&nbsp;10:24 AM</span></div>
+    </div>
+    <div id="windows"></div>
+    <div id="dock">
+      <div class="app a2 on"></div><div class="app a1"></div><div class="app a4"></div><div class="app a3"></div>
+      <div class="app a6"></div><div class="app a5 on">&gt;_</div>
+    </div>
+    <svg id="cursor" viewBox="0 0 20 28"><path d="M2 2 L2 22 L7 17.2 L10.4 25 L13.6 23.6 L10.3 16 L17 16 Z" fill="#111" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>
+  </div>
+  <div id="caption"></div>
+  <div id="keys"></div>
+  <div id="end"><div><h1>claude-sessions</h1><p>Find, switch to or resume any Claude Code session</p><code>github.com/ianwitherow/claude-sessions</code></div></div>
+</div>
+<script src="demo.js"></script>
+<script>
+// ---------------------------------------------------------------- the sessions
+const S = {
+  csv: { title: "CSV parser rewrite", body: [
+    ["u", "the csv parser chokes on quoted fields with commas in them. can you take a look?"],
+    ["a", "The tokenizer splits on every comma before it looks at quotes. I'll track when we're inside a quoted field and only split outside one."],
+    ["dim", "Read 2 files, edited src/csv/tokenize.ts"],
+    ["done", "Worked for 2m 4s"]] },
+  notes: { title: "Release notes for 2.4", body: [
+    ["u", "draft release notes for 2.4 from the PRs merged since 2.3"],
+    ["a", "Here's a draft grouped into New, Improved and Fixed. I left out internal refactors. Want a shorter version for the in-app changelog?"],
+    ["dim", "Read 23 pull requests"],
+    ["done", "Worked for 58s"]] },
+  docs: { title: "Docs site redesign", body: [
+    ["u", "make the sidebar collapsible on mobile and keep the current page highlighted"],
+    ["a", "Done. Below 768px the sidebar is a drawer, and the current page stays highlighted as you scroll or open a section."],
+    ["dim", "Edited 3 files"],
+    ["done", "Worked for 1m 51s"]] },
+  login: { title: "Flaky login test", body: [
+    ["u", "login.spec.ts fails about 1 run in 10 on CI. can you find out why?"],
+    ["a", "It clicks Sign in before the form's submit handler is attached, so the first click sometimes does nothing. Waiting for the form to be ready fixes it."],
+    ["dim", "Edited tests/login.spec.ts"],
+    ["a", "I ran it 200 times in a row with no failures."],
+    ["done", "Worked for 4m 37s"]] },
+  resize: { title: "Image resize service", busy: true, body: [
+    ["u", "large PNGs time out in the resize service"],
+    ["a", "It decodes the whole image into memory before resizing. I'm switching it to stream the image instead."],
+    ["busy", "Editing src/resize.ts… (21s · esc to interrupt)"]] },
+};
+const WINDOWS = {
+  A: { x: 64, y: 70, w: 800, h: 470, tabs: ["shell", "csv", "notes"] },
+  B: { x: 410, y: 150, w: 820, h: 470, tabs: ["docs", "login", "resize"] },
+};
+
+// ---------------------------------------------------------------- the timeline
+const PROMPT = '<span class="c-cyan">~/src</span> <span class="c-prompt">❯</span> ';
+const T1 = { text: "c flaky login", start: 1.5 };
+T1.enter = T1.start + typeTime(T1.text) + 0.5; T1.done = T1.enter + 0.3;
+const click1 = T1.done + 3.0;                       // back to the first window
+const T2 = { text: "c release notes", start: click1 + 1.2 };
+T2.enter = T2.start + typeTime(T2.text) + 0.5; T2.done = T2.enter + 0.3;
+const click2 = T2.done + 3.0;                       // back to the shell tab
+const T3 = { text: "c", start: click2 + 1.1 };
+T3.enter = T3.start + 0.5; T3.picker = T3.enter + 0.15;
+const downs = [0, 1, 2, 3].map(i => T3.picker + 1.5 + i * 0.4);
+const pickAt = downs[3] + 0.8, claudeAt = pickAt + 0.55;
+const endAt = claudeAt + 3.4;
+window.DURATION = endAt + 3.2;
+
+const W1_FOCUS = { s: 1.65, x: 400, y: 190 };
+const PICK_FOCUS = { s: 1.3, x: 464, y: 318 };
+const B_TABS = { s: 1.45, x: 760, y: 300 };
+const A_TABS = { s: 1.5, x: 440, y: 190 };
+const HOME = { s: 1, x: 640, y: 360 };
+const ZOOM = [
+  [0.6, 0.7, W1_FOCUS], [T1.enter + 0.1, 0.75, B_TABS], [click1 - 1.0, 0.6, HOME],
+  [click1 + 0.3, 0.7, W1_FOCUS], [T2.enter + 0.1, 0.7, A_TABS],
+  [click2 + 0.3, 0.6, W1_FOCUS], [T3.enter + 0.05, 0.55, PICK_FOCUS], [endAt - 0.9, 0.7, HOME],
+];
+const FRONT = [[T1.done, "B"], [click1, "A"]];
+const TAB = { A: [[T2.done, 2], [click2, 0]], B: [[T1.done, 1]] };
+const TAB_GLOW = { A: [[T2.done]], B: [[T1.done]] };
+const WINDOW_GLOW = { B: [[T1.done]] };
+// the pointer: [time, x, y] to move to, and clicks
+const MOVES = [[click1 - 0.8, 640, 420], [click1 - 0.05, 190, 380], [click2 - 0.75, 190, 380], [click2 - 0.05, 190, 116], [click2 + 1.2, 260, 300]];
+const CLICKS = [click1, click2];
+
+const CAPTIONS = [
+  [0.3, "In Ghostty, type <code>c</code> and a few words about the session"],
+  [T1.done + 0.1, "Open in another window? It takes you to its tab"],
+  [click1 + 0.5, null],
+  [T2.done + 0.1, "In the same window, it switches tabs"],
+  [click2 + 0.5, null],
+  [T3.picker + 0.1, "Just <code>c</code> lists your recent sessions, open or not"],
+  [pickAt + 0.2, "A closed one resumes right here, in its own directory"],
+  [endAt, null],
+];
+const KEYS = [[T1.enter, "return ↩"], [T2.enter, "return ↩"], [T3.enter, "return ↩"],
+  ...downs.map(d => [d, "↓"]), [pickAt, "return ↩"]];
+
+const PICKER = [
+  { title: "Flaky login test", open: true, meta: "~/src/web · fix/login-retry · 1m ago · 6 prompts", snip: "login.spec.ts fails about 1 run in 10 on CI. can you find out why?" },
+  { title: "Release notes for 2.4", open: true, meta: "~/src/app · 2m ago · 3 prompts", snip: "draft release notes for 2.4 from the PRs merged since 2.3" },
+  { title: "CSV parser rewrite", open: true, meta: "~/src/importer · 25m ago · 14 prompts", snip: "the csv parser chokes on quoted fields with commas in them. can you take a look?" },
+  { title: "Docs site redesign", open: true, meta: "~/src/docs · 1h ago · 9 prompts", snip: "make the sidebar collapsible on mobile and keep the current page highlighted" },
+  { title: "OAuth migration plan", meta: "~/src/api · oauth-v2 · 3w ago · 12 prompts", snip: "move the api from session cookies to oauth2 with refresh tokens. what's the safest migration order?" },
+  { title: "Webhook retry backoff", meta: "~/src/api · 2mo ago · 7 prompts", snip: "stripe hammers us with webhook retries whenever we're down. can we slow that down on our side?" },
+];
+const RESUMED = [
+  ["u", "move the api from session cookies to oauth2 with refresh tokens. what's the safest migration order?"],
+  ["a", "Here's an order that keeps every client working at each step: issue tokens alongside sessions, move the web app and then mobile over to tokens, and turn off session cookies once nothing uses them."],
+  ["u", "sounds good, let's start with step 1"],
+  ["a", "Added the /oauth/token endpoint with refresh token rotation. Sessions still work exactly as before."],
+  ["dim", "Edited 4 files, ran 2 shell commands"],
+  ["done", "Worked for 6m 12s"],
+];
+
+// ---------------------------------------------------------------- build
+const winEls = {};
+for (const [id, w] of Object.entries(WINDOWS)) {
+  const el = document.createElement("div");
+  el.className = "gw";
+  Object.assign(el.style, { left: w.x + "px", top: w.y + "px", width: w.w + "px", height: w.h + "px" });
+  el.innerHTML = `<div class="titlebar"><div class="lights"><i></i><i></i><i></i></div><span class="wt"></span></div>
+    <div class="tabbar">${w.tabs.map(() => `<div class="tab"><span class="tt"></span><span class="glow"></span></div>`).join("")}<div class="newtab">+</div></div>
+    <div class="term"></div><div class="ring"></div>`;
+  $("windows").appendChild(el);
+  winEls[id] = el;
+}
+
+function tabTitle(key, t) {
+  if (key === "shell") return t >= claudeAt ? "✳ OAuth migration plan" : "~/src";
+  const s = S[key];
+  return (s.busy ? "◐◓◑◒"[Math.floor(t * 1.5) % 4] : "✳") + " " + s.title;
+}
+
+const switched = title => `<div class="ln plain"><span class="c-dim">switched to</span> <span class="c-b">${esc(title)}</span> <span class="c-dim">(already open)</span></div>`;
+const promptLine = (text, cursor) => `<div class="ln plain">${PROMPT}${esc(text)}${cursor ? '<span class="cur"></span>' : ""}</div>`;
+
+function shell(t) {
+  const lines = [];
+  const typing = (T, next) => {
+    if (t < T.start) return false;
+    lines.push(promptLine(typed(T.text, t, T.start), t < T.enter));
+    return true;
+  };
+  lines.push(promptLine("", t < T1.start));
+  if (t >= T1.start) {
+    lines.pop();
+    typing(T1);
+    if (t >= T1.done) { lines.push(switched("Flaky login test")); lines.push(promptLine("", t < T2.start)); }
+  }
+  if (t >= T2.start) {
+    lines.pop();
+    typing(T2);
+    if (t >= T2.done) { lines.push(switched("Release notes for 2.4")); lines.push(promptLine("", t < T3.start)); }
+  }
+  if (t >= T3.start) {
+    lines.pop();
+    typing(T3);
+    if (t >= T3.picker && t < pickAt) {
+      const sel = downs.filter(d => d <= t).length;
+      lines.push(pickerScreen(PICKER, sel, [], "1-6 of 48"));
+    }
+    if (t >= pickAt) {
+      lines.push(`<div class="ln plain"><span class="c-dim">resuming</span> <span class="c-b">OAuth migration plan</span> <span class="c-dim">in ~/src/api</span></div>`);
+      if (t >= claudeAt) lines.push(claudeScreen(RESUMED, t));
+    }
+  }
+  return lines.join("");
+}
+
+function termContent(key, t) {
+  return key === "shell" ? shell(t) : claudeScreen(S[key].body, t);
+}
+
+function render(t) {
+  let order = ["B", "A"];
+  for (const [at, id] of FRONT) if (at <= t) order = order.filter(x => x !== id).concat(id);
+  for (const [id, w] of Object.entries(WINDOWS)) {
+    const el = winEls[id];
+    const z = order.indexOf(id);
+    el.style.zIndex = 10 + z;
+    el.classList.toggle("inactive", z !== order.length - 1);
+    const sel = latest(TAB[id] || [], t, 0);
+    el.querySelectorAll(".tab").forEach((tab, i) => {
+      tab.classList.toggle("sel", i === sel);
+      tab.querySelector(".tt").textContent = tabTitle(w.tabs[i], t);
+      const g = i === sel ? glow(TAB_GLOW[id] || [], t, 1.6) : 0;
+      tab.querySelector(".glow").style.boxShadow = g ? `inset 0 0 0 2px rgba(255,150,110,${g}), 0 0 18px rgba(255,140,100,${0.7 * g})` : "none";
+    });
+    el.querySelector(".wt").textContent = tabTitle(w.tabs[sel], t);
+    const term = el.querySelector(".term");
+    const html = termContent(w.tabs[sel], t);
+    if (term.dataset.html !== html) {
+      term.innerHTML = html;
+      term.dataset.html = html;
+      // keep the bottom in view, like a terminal that has scrolled
+      const over = term.scrollHeight - term.clientHeight;
+      term.firstElementChild && (term.style.paddingTop = "8px");
+      term.scrollTop = over > 0 ? over : 0;
+    }
+    const g = glow(WINDOW_GLOW[id] || [], t, 1.4);
+    el.querySelector(".ring").style.boxShadow = g ? `inset 0 0 0 2px rgba(255,150,110,${g})` : "none";
+  }
+
+  // the pointer
+  const shown = t >= MOVES[0][0] - 0.3 && t < MOVES[MOVES.length - 1][0] + 0.6;
+  $("cursor").style.display = shown ? "block" : "none";
+  if (shown) {
+    let x = MOVES[0][1], y = MOVES[0][2], prev = MOVES[0];
+    for (const m of MOVES) {
+      if (t >= m[0]) { x = m[1]; y = m[2]; prev = m; continue; }
+      const start = Math.max(prev[0], m[0] - 0.65), p = ease(prog(t, start, m[0] - start));
+      x = lerp(prev[1], m[1], p); y = lerp(prev[2], m[2], p);
+      break;
+    }
+    const press = CLICKS.some(c => t >= c - 0.06 && t < c + 0.1);
+    $("cursor").style.transform = `translate(${x - 2}px, ${y - 2}px) scale(${press ? 0.85 : 1})`;
+  }
+
+  applyZoom($("screen"), zoomAt(ZOOM, t));
+  renderCaption($("caption"), CAPTIONS, t);
+  renderKeys($("keys"), KEYS, t);
+  $("end").style.opacity = ease(prog(t, endAt, 0.6));
+}
+window.render = render;
+render(0);
+</script>
+</body>
+</html>
