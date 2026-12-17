@@ -11,7 +11,9 @@ a recency boost. With no words it lists the most recent sessions.
 Interactive mode (default) shows a picker on the terminal, or skips it when
 only one session matches, and prints
 "<cwd>\t<session-id>" to stdout, which the `c` shell function uses to cd
-into the session's directory and resume it.
+into the session's directory and resume it. If the session is already open
+in a Windows Terminal tab (and the Windows helper is installed), it switches
+to that tab instead and prints nothing.
 -l prints the ranked list instead and exits. -s searches for the words even
 when the first one is also a command name (pin, unpin, pins, restore).
 
@@ -211,15 +213,16 @@ def pid_alive(pid, proc_start):
 
 
 def live_sessions():
-    """Session ids with a running claude process."""
-    live = set()
+    """Sessions with a running claude process: session id -> its pid file
+    (pid, cwd, name, status, ...)."""
+    live = {}
     if not LIVE.is_dir():
         return live
     for f in LIVE.glob("*.json"):
         try:
             d = json.loads(f.read_text())
             if pid_alive(int(d["pid"]), d.get("procStart")):
-                live.add(d.get("sessionId"))
+                live[d.get("sessionId")] = d
         except (OSError, ValueError, KeyError, IndexError):
             pass
     return live
@@ -408,6 +411,11 @@ def resuming_line(s, live):
     return f"{DIM}resuming{RESET} {BOLD}{s['title']}{RESET} {DIM}in {short_path(s['cwd'])}{RESET}{note}\n"
 
 
+def status(line):
+    """A one-line note on stderr, which stays on screen while stdout is captured."""
+    sys.stderr.write(line if sys.stderr.isatty() else ANSI.sub("", line))
+
+
 def pick(results, terms):
     import termios
     import tty
@@ -492,8 +500,6 @@ def pick(results, terms):
     finally:
         termios.tcsetattr(tty_fd, termios.TCSADRAIN, old)
         out.write((f"\x1b[{up}A\r\x1b[J" if drawn else "") + "\x1b[?25h")
-        if choice:
-            out.write(resuming_line(choice, live))
         out.flush()
         out.close()
         os.close(tty_fd)
@@ -734,17 +740,131 @@ def cmd_restore(args):
     save_pins([p for p in pins if p in keep])  # same order as before
     return 1 if failed else 0
 
+# ---------------------------------------------------------------- open sessions (Windows)
+#
+# The Windows helper (windows/c.cs, installed as c.exe) brings the Windows
+# Terminal tab a session is running in to the front. It finds the tab by its
+# title, which Claude Code sets to "<status> <session name>". When that isn't
+# enough (two tabs with the same title, or something else retitled the tab),
+# it asks us to give the session's terminal a unique title for a moment.
+
+
+def windows_helper():
+    if not os.environ.get("WSL_DISTRO_NAME"):
+        return None
+    found = sorted(glob.glob("/mnt/c/Users/*/AppData/Local/Programs/claude-sessions/c.exe"))
+    return found[0] if found else None
+
+
+def switch_to(s, info):
+    """Bring the tab an open session is running in to the front. Only works
+    in Windows Terminal, with the Windows helper installed."""
+    helper = windows_helper()
+    if not helper:
+        return False
+    try:
+        r = subprocess.run([helper, "--focus", str(info["pid"]), info.get("name") or s["title"]],
+                           cwd="/mnt/c", stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0
+
+
+def set_title(pid, text):
+    """Set the terminal title of a running claude process by writing the
+    escape sequence straight to its terminal."""
+    if pid not in {int(d["pid"]) for d in live_sessions().values()}:
+        raise ValueError(f"{pid} isn't a running Claude session")
+    for fd in (1, 2, 0):
+        try:
+            tty = os.readlink(f"/proc/{pid}/fd/{fd}")
+        except OSError:
+            continue
+        if tty.startswith("/dev/pts/"):
+            break
+    else:
+        raise ValueError(f"{pid} isn't running in a terminal")
+    text = re.sub(r"[\x00-\x1f\x7f]", "", text)[:200]
+    out = os.open(tty, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        os.write(out, f"\x1b]0;{text}\x07".encode())
+    finally:
+        os.close(out)
+
+
+def one_line(text):
+    return re.sub(r"[\t\r\n]+", " ", str(text))
+
+
+def running_matches(args):
+    """What the Win+R command should do: "focus" the best match when it's an
+    open session that clearly wins, "choose" between open sessions that match
+    about as well, or "search" everything in a new terminal. Candidates follow,
+    one per line: pid, name, title, detail, session id."""
+    terms = [w.lower() for a in args for w in a.split() if w]
+    live, now = live_sessions(), time.time()
+    if terms:
+        scored = sorted(((score(s, terms, now), s) for s in sessions()), key=lambda x: -x[0])
+        scored = [x for x in scored if x[0] > 0]
+    else:
+        scored = [(0.0, s) for s in sorted(sessions(), key=lambda s: -s["mtime"])]
+    running = [x for x in scored if x[1]["id"] in live]
+    if not running or (terms and running[0][1] is not scored[0][1]):
+        return ["search"]  # the best match isn't open
+    if terms:
+        running = [x for x in running if x[0] >= running[0][0] / 2][:9]
+    else:
+        running = running[:20]
+    rows = ["focus" if len(running) == 1 else "choose"]
+    for _, s in running:
+        d = live[s["id"]]
+        detail = [short_path(s["cwd"]), ago(s["mtime"])] + (["working"] if d.get("status") == "busy" else [])
+        rows.append("\t".join(one_line(x) for x in (
+            d["pid"], d.get("name") or s["title"], s["title"], " · ".join(detail), s["id"])))
+    return rows
+
+
+def serve():
+    """Answer the Windows helper, one request per line on stdin:
+    run<TAB>words..., title<TAB>pid<TAB>text, or ping. Each answer is some
+    lines and then an empty line."""
+    while True:
+        raw = sys.stdin.buffer.readline()
+        if not raw:
+            return 0
+        req = raw.decode("utf-8", "replace").rstrip("\r\n").split("\t")
+        try:
+            if req[0] == "run":
+                reply = running_matches(req[1:])
+            elif req[0] == "title" and len(req) >= 3:
+                set_title(int(req[1]), req[2])
+                reply = ["ok"]
+            elif req[0] == "ping":
+                reply = ["ok"]
+            else:
+                reply = [f"error unknown request {req[0]!r}"]
+        except Exception as e:  # keep serving whatever happens
+            reply = [f"error {e}"]
+        sys.stdout.buffer.write(("".join(re.sub(r"[\r\n]+", " ", r) + "\n" for r in reply) + "\n").encode("utf-8"))
+        sys.stdout.buffer.flush()
+
 # ---------------------------------------------------------------- main
 
 
 def main(argv):
     if argv and argv[0] in COMMANDS:
         return {"pin": cmd_pin, "unpin": cmd_unpin, "pins": cmd_pins, "restore": cmd_restore}[argv[0]](argv[1:])
-    list_only, limit, terms = False, 20, []
+    if argv and argv[0] == "--serve":
+        return serve()
+    list_only, limit, terms, window = False, 20, [], False
     it = iter(argv)
     for a in it:
         if a in ("-l", "--list"):
             list_only = True
+        elif a == "--window":
+            window = True  # opened by the Win+R command: exit 3 after switching tabs
+        elif a in ("-a", "--all"):
+            pass  # the picker always shows every session
         elif a in ("-n", "--limit"):
             limit = int(next(it, "20"))
         elif a in ("-s", "--search"):
@@ -762,17 +882,16 @@ def main(argv):
     if list_only:
         list_mode(results, terms, limit)
         return 0
-    if len(results) == 1:
-        # only one match: open it without asking
-        choice = results[0]
-        line = resuming_line(choice, live_sessions())
-        if not sys.stderr.isatty():
-            line = ANSI.sub("", line)
-        sys.stderr.write(line)
-    else:
-        choice = pick(results[: max(limit, 9)], terms)
+    # only one match: open it without asking
+    choice = results[0] if len(results) == 1 else pick(results[: max(limit, 9)], terms)
     if not choice:
         return 130
+    live = live_sessions()
+    if choice["id"] in live and switch_to(choice, live[choice["id"]]):
+        # already open in another tab: go there instead of resuming it twice
+        status(f"{DIM}switched to{RESET} {BOLD}{choice['title']}{RESET} {DIM}(already open){RESET}\n")
+        return 3 if window else 0
+    status(resuming_line(choice, live))
     print(f"{choice['cwd']}\t{choice['id']}")
     return 0
 

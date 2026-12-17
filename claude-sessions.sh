@@ -12,6 +12,8 @@
 #   c -s restore             search for a word that's also a command
 #
 # Picker keys: up/down or j/k, enter to resume, 1-9 to pick directly, esc or q to cancel.
+# Picking a session that's already open in a Windows Terminal tab switches to
+# that tab instead (needs the Windows helper, which install.sh sets up in WSL).
 function c {
   case ${1:-} in
     pin|unpin|pins|restore) claude-sessions "$@"; return ;;
@@ -35,6 +37,7 @@ function c {
   fi
 
   sel=$(claude-sessions "${words[@]}") || return
+  [ -n "$sel" ] || return 0  # it was already open, so we switched to its tab
   dir=${sel%%$'\t'*}
   id=${sel##*$'\t'}
   if [ ! -d "$dir" ]; then

@@ -46,6 +46,26 @@ In the picker, use ↑/↓ or j/k to move, Enter to resume, 1-9 to pick an entry
 
 `claude-sessions` also works on its own. It prints the chosen session's directory and ID, separated by a tab.
 
+## Jumping to an open session from Win+R (Windows Terminal and WSL)
+
+If you run Claude in WSL inside Windows Terminal, the installer also sets up a `c` command for the Windows Run box. Press Win+R and type what the session was about:
+
+```
+c csv parser
+```
+
+- If the best match is a session that's already open, Windows Terminal comes to the front with that session's tab selected.
+- If a few open sessions match about as well as each other, a small list lets you choose one. Use ↑/↓, Enter or 1-9, and Esc to cancel.
+- Otherwise, a new terminal window opens with the usual `c csv parser` picker, so you can resume an older session. Picking a session there that's already open switches to its tab and closes the window.
+
+Type just `c` to list every open session. Add `-a` (`c -a csv parser`) to skip open sessions and always open the picker.
+
+The same switching happens in the terminal: when you pick a session marked **● open** in `c`, it goes to that session's tab instead of resuming it a second time.
+
+A small helper runs in the tray and keeps WSL ready, so a jump takes a fraction of a second. Without it, each search takes a second or two longer. Left-click the tray icon to list your open sessions. The helper starts when you sign in to Windows.
+
+The helper is `c.exe`, in `%LOCALAPPDATA%\Programs\claude-sessions`. The installer builds it from `windows/c.cs` with the C# compiler that comes with Windows, so there's nothing else to install. It finds tabs through Windows UI Automation, by the title Claude Code gives each tab. If two tabs have the same title, or something else changed a tab's title, it briefly sets a unique title on that session's terminal to find the tab, then puts the old title back. A session in a split pane that isn't focused can't be found this way. Set `SKIP_WINDOWS=1` when installing if you don't want the helper.
+
 ## Reopening sessions after a reboot
 
 Type `/pin` in any Claude session you want back after a restart. After the reboot, run:
@@ -77,7 +97,7 @@ It searches every session in `~/.claude/projects`: the session title (including 
 
 Matches in the title or the directory name rank highest, and matches in Claude's replies rank lowest. Recently used sessions get a boost. Each result shows a line of context from where your words matched.
 
-Sessions marked **● open** are running in another terminal. Resuming one of those opens it a second time. **✗ dir missing** means the session's directory no longer exists.
+Sessions marked **● open** are running in another terminal. With the Windows helper, picking one switches to its tab. Anywhere else, resuming one of those opens it a second time. **✗ dir missing** means the session's directory no longer exists.
 
 ## Good to know
 
@@ -90,6 +110,14 @@ Sessions marked **● open** are running in another terminal. Resuming one of th
 ## Uninstall
 
 Delete `~/.local/bin/claude-sessions`, `~/.local/share/claude-sessions`, `~/.cache/claude-sessions`, `~/.claude/commands/pin.md` and `~/.claude/commands/unpin.md`. Then remove the `source` line from your `~/.zshrc` or `~/.bashrc`.
+
+If you installed the Windows helper, quit it from its tray icon. Then run these in a Windows command prompt:
+
+```
+reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\c.exe" /f
+reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v claude-sessions /f
+rmdir /s /q "%LOCALAPPDATA%\Programs\claude-sessions"
+```
 
 ## License
 

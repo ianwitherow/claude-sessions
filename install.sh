@@ -3,6 +3,7 @@
 #   BIN_DIR    where the claude-sessions command goes (default ~/.local/bin)
 #   SHARE_DIR  where the shell function goes (default ~/.local/share/claude-sessions)
 #   SKIP_COMMANDS=1  don't install the /pin and /unpin slash commands
+#   SKIP_WINDOWS=1   in WSL, don't set up the Win+R `c` command and its tray helper
 set -e
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -48,6 +49,54 @@ elif grep -qF "$share/claude-sessions.sh" "$rc" 2>/dev/null; then
 else
   printf '\n# c - find and resume Claude Code sessions\n%s\n' "$line" >> "$rc"
   echo "Added the c function to $rc"
+fi
+
+# WSL: build the Windows helper, so Win+R `c <words>` can jump to the Windows
+# Terminal tab a session is open in. It uses the C# compiler that comes with
+# Windows, registers `c` for the Run box, and starts a tray helper at login.
+if [ -n "${WSL_DISTRO_NAME:-}" ] && [ -z "${SKIP_WINDOWS:-}" ]; then
+  net='C:\Windows\Microsoft.NET\Framework64\v4.0.30319'
+  csc=$(wslpath -u "$net\\csc.exe" 2>/dev/null || true)
+  appdata=$(cd /mnt/c 2>/dev/null && cmd.exe /d /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r' || true)
+  if [ ! -f "$csc" ] || [ -z "$appdata" ]; then
+    echo "Skipped the Windows helper: couldn't find Windows' C# compiler or your AppData folder"
+  else
+    win="$appdata\\Programs\\claude-sessions"
+    dir=$(wslpath -u "$win")
+    mkdir -p "$dir"
+    cp "$here/windows/c.cs" "$dir/c.cs"
+    if ! out=$(cd "$dir" && "$csc" /nologo /target:winexe /optimize /out:c.new.exe \
+        "/r:$net\\WPF\\UIAutomationClient.dll" "/r:$net\\WPF\\UIAutomationTypes.dll" c.cs 2>&1); then
+      echo "$out"
+      echo "Skipped the Windows helper: it didn't build"
+    else
+      # the running tray helper holds c.exe open, so close it first
+      [ -f "$dir/c.exe" ] && (cd "$dir" && ./c.exe --quit) || true
+      tries=0
+      until mv -f "$dir/c.new.exe" "$dir/c.exe" 2>/dev/null; do
+        tries=$((tries + 1))
+        if [ "$tries" -gt 20 ]; then printf "Couldn't replace %s: is it still running?\\n" "$win\\c.exe" >&2; exit 1; fi
+        sleep 0.25
+      done
+      {
+        echo "# written by claude-sessions' install.sh"
+        echo "distro=$WSL_DISTRO_NAME"
+        echo "shell=${SHELL:-/bin/bash}"
+        echo "script=$bin/claude-sessions"
+        [ -n "${WT_PROFILE_ID:-}" ] && echo "profile=$WT_PROFILE_ID"
+        for var in CLAUDE_CONFIG_DIR XDG_CACHE_HOME XDG_DATA_HOME; do
+          eval "val=\${$var:-}"
+          [ -n "$val" ] && echo "env=$var=$val"
+        done
+        true
+      } > "$dir/c.ini"
+      (cd /mnt/c && reg.exe add 'HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\c.exe' /ve /d "$win\\c.exe" /f >/dev/null)
+      (cd /mnt/c && reg.exe add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' /v claude-sessions /d "\"$win\\c.exe\" --tray" /f >/dev/null)
+      (cd "$dir" && ./c.exe --start)
+      printf 'Installed the Windows helper (%s) and started it in the tray\n' "$win\\c.exe"
+      echo "  Press Win+R and type: c <words>"
+    fi
+  fi
 fi
 
 case ":$PATH:" in
