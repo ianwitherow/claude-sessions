@@ -2,7 +2,7 @@
 """claude-sessions - find a past Claude Code session from anywhere, like z for sessions.
 
     claude-sessions [-l] [-n N] [-s] [words...[!]]
-    claude-sessions pin [ID] [sticky] | unpin [ID|N] | pins | restore [-n]
+    claude-sessions pin [ID] [N] [sticky] | pin all [sticky] | unpin [ID|N] | pins | restore [-n]
 
 Searches every session under ~/.claude/projects (titles, project paths, git
 branches, your prompts, and Claude's replies) and ranks them by relevance with
@@ -24,11 +24,15 @@ Pins mark sessions to reopen after a reboot. `pin` pins a session (the
 /pin slash command runs it with the current session's ID), `pins` lists
 them, `unpin` removes one, and `restore` reopens each pinned session that
 isn't already running in its own terminal tab. A pin is used once unless
-it's sticky. `restore -n` only prints what it would do.
+it's sticky. `restore -n` only prints what it would do. `pin N` puts the
+session in window N: restore opens each window number in a new window, and
+sessions without one as tabs in the current window. `pin all` pins every
+open session, numbering the windows they're in now.
 
 The index is cached in ~/.cache/claude-sessions/index.json. Transcripts are
 append-only, so only the new tail of a changed file is parsed on each run.
 """
+import base64
 import glob
 import json
 import math
@@ -250,6 +254,7 @@ def local_live():
 
 _win_config = False  # not looked up yet
 WIN_LIVE = None  # pids of running Windows sessions, once known
+WIN_ADMIN = set()  # the ones running as administrator
 _win_live_proc = None
 
 
@@ -300,7 +305,12 @@ def windows_live():
         if _win_live_proc:
             try:
                 out = _win_live_proc.communicate(timeout=10)[0]
-                WIN_LIVE = {int(x) for x in out.split() if x.isdigit()}
+                for line in out.splitlines():
+                    f = line.split()
+                    if f and f[0].isdigit():
+                        WIN_LIVE.add(int(f[0]))
+                        if "admin" in f[1:]:
+                            WIN_ADMIN.add(int(f[0]))
             except subprocess.SubprocessError:
                 _win_live_proc.kill()
     live = {}
@@ -310,6 +320,8 @@ def windows_live():
         except (OSError, ValueError):
             continue
         d["windows"] = True
+        if pid in WIN_ADMIN:
+            d["admin"] = True
         live[d.get("sessionId")] = d
     return live
 
@@ -664,6 +676,7 @@ def load_pins():
 
 
 def save_pins(pins):
+    pins = sorted(pins, key=lambda p: p.get("window") or 0)  # stable: keeps tab order
     PINS.parent.mkdir(parents=True, exist_ok=True)
     tmp = PINS.with_suffix(".tmp")
     tmp.write_text(json.dumps({"version": 1, "pins": pins}, indent=2) + "\n")
@@ -675,13 +688,18 @@ def pinned_ids():
 
 
 def find_session(sid):
-    """(title, resume directory) for a session ID, from its transcript or,
-    for a brand new session, from its live pid file."""
+    """(title, resume directory, whether it's Claude Code for Windows) for a
+    session ID, from its transcript or, for a brand new session, from its
+    live pid file."""
     title = cwd = None
+    win = windows_config()
+    win_prefix = str(win / "projects") + os.sep if win else None
+    windows = False
     for key, e in load_index().items():
         if Path(key).stem == sid:
             title = e["custom_title"] or e["ai_title"]
             cwd = resume_dir(key, e)
+            windows = bool(win_prefix) and key.startswith(win_prefix)
             break
     if LIVE.is_dir() and not (title and cwd):
         for f in LIVE.glob("*.json"):
@@ -693,7 +711,7 @@ def find_session(sid):
                 title = title or d.get("name")
                 cwd = cwd or d.get("cwd")
                 break
-    return title, cwd
+    return title, cwd, windows
 
 
 def pin_title(p, titles):
@@ -704,17 +722,34 @@ def current_titles():
     return {s["id"]: s["title"] for s in sessions()}
 
 
+def pin_entry(sid, cwd, title, sticky, window=None, windows=False, admin=False):
+    entry = {"id": sid, "cwd": cwd, "title": title, "pinned_at": int(time.time()), "sticky": sticky}
+    if window:
+        entry["window"] = window
+    if windows:
+        entry["windows"] = True  # Claude Code for Windows: resumes in PowerShell
+    if admin:
+        entry["admin"] = True  # ran as administrator
+    return entry
+
+
 def cmd_pin(args):
-    sticky = any(a.lower() == "sticky" for a in args)
-    ids = [a.lower() for a in args if UUID.match(a.lower())]
+    words = [a.lower() for a in args]
+    sticky = "sticky" in words
+    if "all" in words:
+        return pin_all(sticky)
+    numbers = [int(w) for w in words if w.isdigit()]
+    window = numbers[0] if numbers and 0 < numbers[0] < 1000 else None
+    ids = [w for w in words if UUID.match(w)]
     sid = ids[0] if ids else os.environ.get("CLAUDE_CODE_SESSION_ID")
     if not sid:
         print("pin: no session ID. Use /pin inside a Claude session, or pass the ID.", file=sys.stderr)
         return 1
-    title, cwd = find_session(sid)
+    title, cwd, windows = find_session(sid)
+    admin = windows and live_sessions().get(sid, {}).get("admin", False)
     cwd = cwd or os.getcwd()
     pins = load_pins()
-    entry = {"id": sid, "cwd": cwd, "title": title, "pinned_at": int(time.time()), "sticky": sticky}
+    entry = pin_entry(sid, cwd, title, sticky, window, windows, admin)
     for i, p in enumerate(pins):
         if p["id"] == sid:
             pins[i] = entry
@@ -723,9 +758,64 @@ def cmd_pin(args):
         pins.append(entry)
     save_pins(pins)
     name = f'"{title}"' if title else "this session"
+    where = f" to window {window}" if window else ""
     how = "It's sticky, so it stays pinned after each restore." if sticky else \
         "It reopens once, then unpins (use /pin sticky to keep it pinned)."
-    print(f"📌 Pinned {name}. After a reboot, run `c restore` to reopen it. {how}")
+    print(f"📌 Pinned {name}{where}. After a reboot, run `c restore` to reopen it. {how}")
+    return 0
+
+
+def pin_all(sticky):
+    """Pin every open session, numbering the windows they're in now."""
+    live = {sid: d for sid, d in live_sessions().items() if sid}
+    if not live:
+        print("📌 No sessions are open, so there's nothing to pin.")
+        return 0
+    titles = current_titles()
+    places, order = session_windows(live, titles)
+    # Windows hides the tabs of a terminal running as administrator, so admin
+    # sessions that weren't found go together, in the admin window if one was.
+    admin = [sid for sid in live if live[sid].get("admin")]
+    home = next((places[sid][0] for sid in admin if sid in places), None)
+    if home is None and any(sid not in places for sid in admin):
+        home = "admin"
+        order.append(home)
+    for i, sid in enumerate(sid for sid in admin if sid not in places):
+        places[sid] = (home, 10000 + i)
+    keep = [p for p in load_pins() if p["id"] not in live]
+    used = {p.get("window") for p in keep}
+    numbers, n = {}, 1
+    for w in order:
+        if any(places[sid][0] == w for sid in places):
+            while n in used:
+                n += 1
+            numbers[w], n = n, n + 1
+    entries = []
+    for sid, d in live.items():
+        title, cwd, windows = find_session(sid)
+        title = title or d.get("name") or titles.get(sid)
+        cwd = cwd or d.get("cwd")
+        if not cwd:
+            continue
+        window, position = (numbers[places[sid][0]], places[sid][1]) if sid in places else (None, 0)
+        entries.append(((window or 0, position),
+                        pin_entry(sid, cwd, title, sticky, window, windows or d.get("windows"), d.get("admin"))))
+    entries = [e for _, e in sorted(entries, key=lambda x: x[0])]
+    save_pins(keep + entries)
+    how = "They stay pinned after each restore (sticky)." if sticky else \
+        "Each reopens once, then unpins (use /pin all sticky to keep them)."
+    print(f"📌 Pinned {len(entries)} open session{'s' * (len(entries) != 1)}. "
+          f"After a reboot, run `c restore` to reopen them. {how}")
+    groups = {}
+    for e in entries:
+        groups.setdefault(e.get("window"), []).append(e)
+    for window, group in sorted(groups.items(), key=lambda g: g[0] or 0):
+        names = ", ".join(e["title"] or f"session {e['id'][:8]}" for e in group)
+        if window:
+            admin_note = " (administrator)" if any(e.get("admin") for e in group) else ""
+            print(f"  window {window}{admin_note}: {names}")
+        else:
+            print(f"  no window: {names} (couldn't tell which window, so these open in the window you restore from)")
     return 0
 
 
@@ -767,11 +857,15 @@ def cmd_pins(args):
     say(f"📌 {len(pins)} pinned. `c restore` reopens them; `c unpin N` removes one.")
     for i, p in enumerate(pins):
         flags = ""
+        if p.get("window"):
+            flags += f" {CYAN}window {p['window']}{RESET}"
+        if p.get("admin"):
+            flags += f" {CYAN}admin{RESET}"
         if p.get("sticky"):
             flags += f" {MAG}sticky{RESET}"
         if p["id"] in live:
             flags += f" {GREEN}● open{RESET}"
-        if not os.path.isdir(p["cwd"]):
+        if not cwd_exists(p):
             flags += f" {RED}✗ dir missing{RESET}"
         say(f" {DIM}{i + 1:>2}{RESET} {BOLD}{fit(pin_title(p, titles), width - 25)}{RESET}{flags}")
         say(f"     {DIM}{short_path(p['cwd'])} · pinned {ago(p.get('pinned_at') or 0)} · {p['id']}{RESET}")
@@ -792,40 +886,114 @@ def shell_command(sid, cwd, shell):
     return f"cd -- {shlex.quote(cwd)} && claude --resume {sid} || true && exec {shlex.quote(shell)}"
 
 
-def open_in_windows_terminal(wt, sid, cwd, title):
-    shell = os.environ.get("SHELL") or "/bin/bash"
-    args = [wt, "-w", "0", "new-tab"]
-    if os.environ.get("WT_PROFILE_ID"):
-        args += ["-p", os.environ["WT_PROFILE_ID"]]  # same look as the current tab
-    args += ["--title", re.sub(r'[;"]', "", title)[:60] or "claude",
-             "wsl.exe", "-d", os.environ["WSL_DISTRO_NAME"], "--cd", cwd,
-             "-e", shell, "-ic", shell_command(sid, cwd, shell)]
-    args = args[:4] + [a.replace(";", "\\;") for a in args[4:]]
-    subprocess.run(args, cwd="/mnt/c" if os.path.isdir("/mnt/c") else None,
-                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=True)
+POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 
 
+def windows_terminal_tab(p, title):
+    """Windows Terminal new-tab arguments that resume a pinned session."""
+    label = re.sub(r'[;"]', "", title)[:60] or "claude"
+    if p.get("windows"):
+        profile, exe = powershell_tab()
+        args = (["-p", profile] if profile else []) + \
+            ["--title", label, "-d", p["cwd"], exe, "-NoExit", "-Command", f"claude --resume {p['id']}"]
+    else:
+        shell = os.environ.get("SHELL") or "/bin/bash"
+        profile = os.environ.get("WT_PROFILE_ID")  # same look as the current tab
+        args = (["-p", profile] if profile else []) + \
+            ["--title", label, "wsl.exe", "-d", os.environ["WSL_DISTRO_NAME"], "--cd", p["cwd"],
+             "-e", shell, "-ic", shell_command(p["id"], p["cwd"], shell)]
+    return [a.replace(";", "\\;") for a in args]  # a bare ; separates Windows Terminal commands
+
+
+def windows_path(path):
+    """/mnt/c/Users/x -> C:\\Users\\x"""
+    m = re.match(r"^/mnt/([a-z])(/.*)?$", path)
+    return f"{m.group(1).upper()}:" + (m.group(2) or "\\").replace("/", "\\") if m else path
+
+
+def run_as_administrator(exe, args):
+    """Start a Windows program as administrator. Windows asks first."""
+    script = ("$ErrorActionPreference = 'Stop'; Start-Process -Verb RunAs -FilePath '{}' -ArgumentList '{}'"
+              .format(windows_path(exe).replace("'", "''"), subprocess.list2cmdline(args).replace("'", "''")))
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode()
+    subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], cwd="/mnt/c",
+                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300, check=True)
+
+
+def error_text(e):
+    return ((getattr(e, "stderr", None) or "").strip() or str(e)).splitlines()[0]
+
+
+def open_in_windows_terminal(wt, tabs, window, admin):
+    """Open one window's worth of pinned sessions. Returns an error, or None,
+    for each tab."""
+    if admin:
+        # A window runs as administrator or not as a whole, and only a new
+        # one started that way can be: all its tabs go in one go, so
+        # Windows asks only once.
+        args = []
+        for i, (p, title) in enumerate(tabs):
+            args += ([";"] if i else ["-w", "new"]) + ["new-tab"] + windows_terminal_tab(p, title)
+        try:
+            run_as_administrator(wt, args)
+            return [None] * len(tabs)
+        except (OSError, subprocess.SubprocessError) as e:
+            return [error_text(e) or "Windows didn't open it"] * len(tabs)
+    target = f"pinned-{window}" if window else "0"  # 0: the window `c restore` runs in
+    errors = []
+    for i, (p, title) in enumerate(tabs):
+        try:
+            subprocess.run([wt, "-w", target, "new-tab"] + windows_terminal_tab(p, title),
+                           cwd="/mnt/c" if os.path.isdir("/mnt/c") else None, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=30, check=True)
+            errors.append(None)
+        except (OSError, subprocess.SubprocessError) as e:
+            errors.append(error_text(e))
+        if i < len(tabs) - 1:
+            # Keeps the tabs in order. A new window needs a moment before
+            # its name finds it.
+            time.sleep(1.5 if i == 0 and window else 0.5)
+    return errors
+
+
+# The third argument says where the tab goes: "front" (the front window),
+# "new" (a new window) or a window's ID. Prints the ID of the window used.
 GHOSTTY_SCRIPT = """on run argv
     set targetDir to item 1 of argv
     set startInput to item 2 of argv
+    set target to item 3 of argv
     tell application "Ghostty"
         set cfg to new surface configuration
         set initial working directory of cfg to targetDir
         set initial input of cfg to startInput & return
-        if (count of windows) is 0 then
-            new window with configuration cfg
+        if target is "new" or (count of windows) is 0 then
+            set w to new window with configuration cfg
+        else if target is "front" then
+            set w to front window
+            new tab in w with configuration cfg
         else
-            new tab in front window with configuration cfg
+            set w to window id target
+            new tab in w with configuration cfg
         end if
+        return id of w
     end tell
 end run
 """
 
 
-def open_in_ghostty(sid, cwd, title):
+def open_in_ghostty(tabs, window, admin):
     # Typing the command into a normal shell keeps the tab open after claude exits.
-    subprocess.run(["osascript", "-", cwd, f"claude --resume {sid}"], input=GHOSTTY_SCRIPT,
-                   capture_output=True, text=True, timeout=30, check=True)
+    target, errors = "new" if window else "front", []
+    for p, title in tabs:
+        try:
+            r = subprocess.run(["osascript", "-", p["cwd"], f"claude --resume {p['id']}", target],
+                               input=GHOSTTY_SCRIPT, capture_output=True, text=True, timeout=30, check=True)
+            if window and r.stdout.strip():
+                target = r.stdout.strip()
+            errors.append(None)
+        except (OSError, subprocess.SubprocessError) as e:
+            errors.append(error_text(e))
+    return errors
 
 
 def tab_opener():
@@ -833,10 +1001,22 @@ def tab_opener():
     if os.environ.get("WSL_DISTRO_NAME"):
         wt = find_wt()
         if wt:
-            return "Windows Terminal", lambda sid, cwd, title: open_in_windows_terminal(wt, sid, cwd, title)
+            return "Windows Terminal", lambda tabs, window, admin: open_in_windows_terminal(wt, tabs, window, admin)
     if sys.platform == "darwin" and os.environ.get("TERM_PROGRAM", "").lower() == "ghostty":
         return "Ghostty", open_in_ghostty
     return None, None
+
+
+def resume_command(p):
+    if p.get("windows"):
+        return f"cd '{p['cwd']}'; claude --resume {p['id']}"  # PowerShell
+    return f"cd {shlex.quote(p['cwd'])} && claude --resume {p['id']}"
+
+
+def window_label(window, admin):
+    if not window:
+        return "a new administrator window" if admin else "this window"
+    return f"window {window}" + (" (administrator)" if admin else "")
 
 
 def cmd_restore(args):
@@ -853,37 +1033,44 @@ def cmd_restore(args):
         if p["id"] in live:
             say(f"  {GREEN}● already open{RESET}  {title}")
             keep.append(p)
-        elif not os.path.isdir(p["cwd"]):
+        elif not cwd_exists(p):
             say(f"  {RED}✗ skipped{RESET}  {title}: {short_path(p['cwd'])} no longer exists")
             keep.append(p)
         else:
             todo.append((p, title))
     if not todo:
         return 0
-    command = lambda p: f"cd {shlex.quote(p['cwd'])} && claude --resume {p['id']}"
+    # Sessions without a window number open as tabs here, and each window
+    # number gets a new window. Administrator tabs need a window of their own.
+    groups = {}
+    for p, title in todo:
+        groups.setdefault((p.get("window") or 0, bool(p.get("admin"))), []).append((p, title))
     if dry_run or not opener:
         if dry_run:
             say(f"Would open {len(todo)} tab{'s' * (len(todo) != 1)} in {name or 'no terminal (unsupported here)'}:")
         else:
             say("This terminal can't open tabs for you. Run each of these in its own tab:")
-        for p, title in todo:
-            say(f"  {BOLD}{title}{RESET}\n    {command(p)}")
+        for key in sorted(groups):
+            say(f"  {DIM}in {window_label(*key)}:{RESET}")
+            for p, title in groups[key]:
+                say(f"    {BOLD}{title}{RESET}\n      {resume_command(p)}")
         return 0
     failed = 0
-    for i, (p, title) in enumerate(todo):
-        try:
-            opener(p["id"], p["cwd"], title)
-        except (OSError, subprocess.SubprocessError) as e:
-            err = (getattr(e, "stderr", None) or str(e)).strip()
-            say(f"  {RED}✗ couldn't open{RESET}  {title}: {err}\n    {command(p)}")
-            keep.append(p)
-            failed += 1
-            continue
-        say(f"  {CYAN}↗ opened{RESET}  {title}")
-        if p.get("sticky"):
-            keep.append(p)
-        if i < len(todo) - 1:
-            time.sleep(0.5)  # keeps the tabs in pin order
+    for n, key in enumerate(sorted(groups)):
+        tabs = groups[key]
+        if key[1]:
+            say(f"  {DIM}Windows will ask before opening {window_label(*key)}.{RESET}")
+        for (p, title), err in zip(tabs, opener(tabs, *key)):
+            if err:
+                say(f"  {RED}✗ couldn't open{RESET}  {title}: {err}\n    {resume_command(p)}")
+                keep.append(p)
+                failed += 1
+                continue
+            say(f"  {CYAN}↗ opened{RESET}  {title}{DIM} in {window_label(*key)}{RESET}")
+            if p.get("sticky"):
+                keep.append(p)
+        if n < len(groups) - 1:
+            time.sleep(0.5)
     save_pins([p for p in pins if p in keep])  # same order as before
     return 1 if failed else 0
 
@@ -1002,10 +1189,10 @@ end run
 """
 
 
-def ghostty(*args):
+def ghostty(*args, script=GHOSTTY_TERMINALS):
     # The first time, macOS may ask whether Ghostty can control Ghostty,
     # so leave time to answer that.
-    r = subprocess.run(["osascript", "-", *args], input=GHOSTTY_TERMINALS,
+    r = subprocess.run(["osascript", "-", *args], input=script,
                        capture_output=True, text=True, timeout=120)
     if r.returncode:
         raise RuntimeError(r.stderr.strip() or f"osascript exited with {r.returncode}")
@@ -1068,6 +1255,130 @@ def find_by_title(pid, name, before):
         old = before.get(found) if found else None
         set_title(pid, old if old and old != marker else f"\u2733 {name}")
     return found
+
+
+# ---------------------------------------------------------------- windows of open sessions
+#
+# `pin all` notes which window each open session is in, and where its tab
+# is, so `restore` can put them back the same way.
+
+
+def windows_terminal_tabs(helper):
+    """Every Windows Terminal tab as (window, position, title)."""
+    r = subprocess.run([helper, "--tabs"], cwd="/mnt/c", stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    rows = []
+    for line in r.stdout.decode("utf-8", "replace").splitlines():
+        f = line.split("\t", 2)
+        if len(f) == 3:
+            rows.append((f[0], int(f[1]) if f[1].isdigit() else 0, f[2]))
+    return rows
+
+
+def in_windows_terminal(pid):
+    try:
+        return b"\0WT_SESSION=" in b"\0" + Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError:
+        return False
+
+
+GHOSTTY_TABS = """on run argv
+    if application "Ghostty" is not running then return ""
+    set sep to character id 9
+    set out to {}
+    tell application "Ghostty"
+        repeat with w in windows
+            set wid to id of w
+            repeat with t in tabs of w
+                set i to index of t
+                repeat with x in terminals of t
+                    set end of out to wid & sep & i & sep & (name of x)
+                end repeat
+            end repeat
+        end repeat
+    end tell
+    set AppleScript's text item delimiters to linefeed
+    return out as text
+end run
+"""
+
+
+def ghostty_tabs():
+    """Every Ghostty terminal (split panes too) as (window, tab position, title)."""
+    rows = []
+    for line in ghostty(script=GHOSTTY_TABS).splitlines():
+        f = line.split("\t", 2)
+        if len(f) == 3 and f[1].isdigit():
+            rows.append((f[0], int(f[1]), f[2]))
+    return rows
+
+
+def session_windows(live, titles):
+    """Which window each open session is in, and where its tab is:
+    ({session id: (window, position)}, [windows in the terminal's order]).
+    Sessions are found by their tab title. When that doesn't settle it, each
+    unsure session's terminal gets a unique title for a moment, like
+    find_by_title. Works in Windows Terminal from WSL (with the Windows
+    helper) and in Ghostty on macOS."""
+    if sys.platform == "darwin":
+        list_tabs = ghostty_tabs
+
+        def mark(d, text):
+            set_title(int(d["pid"]), text)
+        reachable = {sid for sid, d in live.items() if in_ghostty(int(d["pid"]))}
+    else:
+        helper = windows_helper()
+        if not helper:
+            return {}, []
+
+        def list_tabs():
+            return windows_terminal_tabs(helper)
+
+        def mark(d, text):
+            if not d.get("windows"):
+                return set_title(int(d["pid"]), text)
+            r = subprocess.run([helper, "--title", str(d["pid"]), text], cwd="/mnt/c",
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+            if r.returncode:
+                raise ValueError("couldn't reach its console")
+        reachable = {sid for sid, d in live.items()
+                     if (d.get("windows") and not d.get("admin")) or in_windows_terminal(int(d["pid"]))}
+    try:
+        tabs = list_tabs()
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return {}, []
+    order = list(dict.fromkeys(w for w, _, _ in tabs))
+    places, unsure = {}, {}
+    for sid, d in live.items():
+        name = d.get("name") or titles.get(sid) or ""
+        hits = [(w, pos) for w, pos, title in tabs if name and tab_name(title) == name]
+        if len(hits) == 1:
+            places[sid] = hits[0]
+        elif sid in reachable:
+            unsure[sid] = name
+    marks = {}
+    try:
+        for sid, name in unsure.items():
+            marker = "c-" + os.urandom(6).hex()
+            try:
+                mark(live[sid], marker)
+                marks[marker] = sid
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+        deadline = time.time() + 3
+        while any(sid not in places for sid in marks.values()) and time.time() < deadline:
+            time.sleep(0.1)
+            for w, pos, title in list_tabs():
+                if title in marks:
+                    places[marks[title]] = (w, pos)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        pass
+    finally:
+        for marker, sid in marks.items():
+            try:
+                mark(live[sid], f"\u2733 {unsure[sid] or 'Claude Code'}")
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+    return places, order
 
 
 def one_line(text):

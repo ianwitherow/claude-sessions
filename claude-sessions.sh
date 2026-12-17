@@ -7,7 +7,8 @@
 #   c -l invoice             just print the ranked list
 #   c foo -- --model sonnet  anything after -- goes to claude
 #   c pins                   list sessions pinned with /pin
-#   c restore                reopen pinned sessions in new tabs (-n to preview)
+#   c pin all                pin every open session, remembering its window
+#   c restore                reopen pinned sessions in new tabs and windows (-n to preview)
 #   c unpin 2                remove a pin by its number in `c pins`
 #   c -s restore             search for a word that's also a command
 #

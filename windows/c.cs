@@ -14,6 +14,9 @@
 //                          bring the tab running that claude process to the front
 //                          (--windows: it's Claude Code for Windows, not WSL)
 //   c --live               print the pids of running Claude Code for Windows sessions
+//                          ("PID admin" for one running as administrator)
+//   c --tabs               list Windows Terminal tabs as "window<TAB>position<TAB>title"
+//   c --title PID TEXT     set the title of a Claude Code for Windows session's console
 //   c -n [words...]        print what it would do instead (for testing from a terminal)
 //
 // Settings are read from c.ini next to the exe, which install.sh writes.
@@ -640,9 +643,33 @@ static class Program
         if (first == "--live")
         {
             var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
-            foreach (int pid in WindowsSessions.Running()) stdout.Write(pid + "\n");
+            foreach (int pid in WindowsSessions.Running())
+                stdout.Write(pid + (WindowsSessions.Elevated(pid) ? " admin" : "") + "\n");
             stdout.Flush();
             return 0;
+        }
+        if (first == "--tabs")
+        {
+            // Every Windows Terminal tab as "window<TAB>position<TAB>title", in
+            // tab order. Position is "-" for a window whose tabs can't be read
+            // (one running as administrator); its title is then the current tab's.
+            var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
+            foreach (var window in Terminal.Tabs().GroupBy(t => t.Hwnd))
+            {
+                int position = 0;
+                foreach (var t in window)
+                    stdout.Write(t.Hwnd.ToInt64() + "\t" + (t.Item != null ? (position++).ToString() : "-") + "\t" +
+                                 System.Text.RegularExpressions.Regex.Replace(t.Name ?? "", "[\\t\\r\\n]+", " ") + "\n");
+            }
+            stdout.Flush();
+            return 0;
+        }
+        if (first == "--title")
+        {
+            // Sets a Claude Code for Windows session's console title.
+            int pid;
+            if (args.Length < 3 || !int.TryParse(args[1], out pid)) return 2;
+            return WindowsSessions.SetTitle(pid, args[2]) ? 0 : 1;
         }
         if (first == "--start")
         {

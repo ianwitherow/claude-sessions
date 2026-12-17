@@ -104,10 +104,16 @@ c restore
 
 Each pinned session opens in its own new tab, in its original folder, already resumed. When you quit Claude in that tab, you're left at a shell in the same folder.
 
+To get your windows back as well, give each pin a window number: `/pin 1` in the sessions that belong together in one window, `/pin 2` in the next window's, and so on. `c restore` opens each number as a new window, with its tabs in the order you pinned them. Sessions pinned without a number open as tabs in the window you run `c restore` from.
+
+Or type `/pin all` in any session (or `c pin all` in a terminal). It pins every open session and numbers the windows they're in right now, keeping the tabs in order.
+
 | Command | What it does |
 | --- | --- |
 | `/pin` | Pins the current session. `c restore` reopens it once, then unpins it |
-| `/pin sticky` | Keeps the session pinned after every restore |
+| `/pin 2` | Pins it into window 2 |
+| `/pin all` | Pins every open session, in the windows they're in now |
+| `/pin sticky` | Keeps the session pinned after every restore (works with a number or `all` too) |
 | `/unpin` | Unpins the current session |
 | `c pins` | Lists pinned sessions, numbered |
 | `c unpin 2` | Removes pin number 2 (a session ID or the start of one works too) |
@@ -116,6 +122,10 @@ Each pinned session opens in its own new tab, in its original folder, already re
 Sessions that are already running are skipped, and so are sessions whose folder no longer exists. Pinned sessions show 📌 in search results. If you want to search for one of these command words, add `-s`, as in `c -s restore`.
 
 `c restore` opens tabs in **Windows Terminal** (from WSL) and **Ghostty** (on macOS). Anywhere else, it prints the command for each session so you can paste them into tabs yourself.
+
+On Windows, `/pin all` from WSL also pins sessions of Claude Code for Windows, and `c restore` reopens them in PowerShell tabs. Sessions that ran as administrator come back in a new administrator window, after Windows asks you to allow it (once per window). Windows doesn't let other programs see the tabs of an administrator window, only the one that's showing. So `/pin all` can't tell the order of the other tabs, or which of several administrator windows they were in. They come back in the first administrator window.
+
+`/pin all` can't see split panes either, apart from the active pane of each tab. A session it can't place gets no window number, so it opens in the window you run `c restore` from.
 
 The installer adds `/pin` and `/unpin` to `~/.claude/commands/`. Each one may run only its own `claude-sessions pin` or `claude-sessions unpin` command without asking. Set `SKIP_COMMANDS=1` when installing if you don't want them. Pins are kept in `~/.local/share/claude-sessions/pins.json`.
 
