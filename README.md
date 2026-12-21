@@ -95,7 +95,7 @@ The commands work here too: `c restore`, `c pins`, `c pin all` and `c ?` each op
 
 The same switching happens in the terminal: when you pick a session marked **● open** in `c`, it goes to that session's tab instead of resuming it a second time.
 
-Sessions from Claude Code for Windows are marked **Windows** in the list. Picking one that's closed resumes it in a new PowerShell tab. If a session is in a Windows Terminal window running as administrator, the helper tells you so instead of switching: Windows doesn't let other programs bring an administrator window to the front or look at its tabs.
+Sessions from Claude Code for Windows are marked **Windows** in the list. Picking one that's closed resumes it in a new PowerShell tab. If a session is in a Windows Terminal window running as administrator, switching to it shows the Windows administrator prompt first: only a program running as administrator can bring an administrator window to the front.
 
 A small helper runs in the tray and keeps WSL ready, so a jump takes a fraction of a second. Without it, each search takes a second or two longer. Left-click the tray icon to list your open sessions. The helper starts when you sign in to Windows.
 

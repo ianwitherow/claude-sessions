@@ -920,18 +920,34 @@ def wsl_profile():
     return os.environ.get("WT_PROFILE_ID")
 
 
-def running_as_administrator():
-    """True when this runs inside a WSL started as administrator. Windows
-    programs it starts run as administrator too, so the terminal windows
-    it would open would as well."""
+def running_as_administrator(interop=None):
+    """True when this runs inside a WSL started as administrator, None if
+    that can't be told. Windows programs it starts run as administrator too,
+    so the terminal windows it would open would as well. Given another WSL
+    terminal's WSL_INTEROP socket, it tells about that terminal instead."""
     helper = windows_helper()
     if not helper:
-        return False
+        return None
+    env = dict(os.environ, WSL_INTEROP=interop) if interop else None
     try:
-        return subprocess.run([helper, "--elevated"], cwd="/mnt/c", stdin=subprocess.DEVNULL,
-                              capture_output=True, timeout=10).returncode == 0
+        code = subprocess.run([helper, "--elevated"], cwd="/mnt/c", stdin=subprocess.DEVNULL, env=env,
+                              capture_output=True, timeout=10).returncode
     except (OSError, subprocess.SubprocessError):
-        return False
+        return None
+    return {0: True, 1: False}.get(code)
+
+
+def session_elevated(pid):
+    """Whether a WSL session's terminal runs as administrator (None if that
+    can't be told), going by the session's own connection to Windows."""
+    try:
+        env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    except OSError:
+        return None
+    interop = next((v[len(b"WSL_INTEROP="):].decode() for v in env if v.startswith(b"WSL_INTEROP=")), None)
+    if not interop or not os.path.exists(interop):
+        return None
+    return running_as_administrator(interop)
 
 
 def windows_path(path):
@@ -1148,12 +1164,13 @@ def switch_to(s, info):
         return False
     try:
         r = subprocess.run([helper, "--focus", str(info["pid"]), name] + (["--windows"] if info.get("windows") else []),
-                           cwd="/mnt/c", stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+                           cwd="/mnt/c", stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
     except (OSError, subprocess.SubprocessError):
         return False
     if r.returncode == 4:
-        status(f"{BOLD}{s['title']}{RESET} is open in a Windows Terminal window running as administrator. "
-               f"Windows doesn't let other programs bring that window to the front or switch its tabs.\n")
+        # it waited on the Windows administrator prompt, which got a no
+        status(f"{BOLD}{s['title']}{RESET} is open in a Windows Terminal window running as administrator, "
+               f"and switching to it needs a yes on the Windows administrator prompt.\n")
         info["explained"] = True
     return r.returncode == 0
 
@@ -1460,8 +1477,10 @@ def running_matches(args):
 
 def serve():
     """Answer the Windows helper, one request per line on stdin:
-    run<TAB>words..., title<TAB>pid<TAB>text, live<TAB>pid,pid,... (the
-    running Windows sessions, sent before each run), or ping. Each answer is
+    run<TAB>words..., title<TAB>pid<TAB>text, elevated<TAB>pid (yes, no or
+    unknown: does that session's terminal run as administrator),
+    live<TAB>pid,pid,... (the running Windows sessions, sent before each
+    run), or ping. Each answer is
     some lines and then an empty line."""
     global WIN_LIVE
     while True:
@@ -1475,6 +1494,9 @@ def serve():
             elif req[0] == "title" and len(req) >= 3:
                 set_title(int(req[1]), req[2])
                 reply = ["ok"]
+            elif req[0] == "elevated" and len(req) >= 2:
+                elevated = session_elevated(int(req[1]))
+                reply = ["unknown" if elevated is None else "yes" if elevated else "no"]
             elif req[0] == "live":
                 WIN_LIVE = {int(x) for x in (req[1] if len(req) > 1 else "").split(",") if x.strip().isdigit()}
                 reply = ["ok"]
@@ -1570,11 +1592,12 @@ def main(argv):
         # already open in another tab: go there instead of resuming it twice
         status(f"{DIM}switched to{RESET} {BOLD}{choice['title']}{RESET} {DIM}(already open){RESET}\n")
         return 3 if window else 0
+    if choice["id"] in live and live[choice["id"]].get("explained"):
+        return 1  # rather than open it a second time
     if choice.get("windows"):
         if choice["id"] in live:
-            if not live[choice["id"]].get("explained"):
-                status(f"{BOLD}{choice['title']}{RESET} is already open in Claude Code for Windows, "
-                       f"but its tab couldn't be found.\n")
+            status(f"{BOLD}{choice['title']}{RESET} is already open in Claude Code for Windows, "
+                   f"but its tab couldn't be found.\n")
             return 1  # rather than open it a second time
         return resume_on_windows(choice, window)
     status(resuming_line(choice, live))
