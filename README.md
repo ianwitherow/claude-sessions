@@ -86,7 +86,7 @@ c csv parser
 ```
 
 - If the best match is a session that's already open, Windows Terminal comes to the front with that session's tab selected.
-- If a few open sessions match about as well as each other, a small list lets you choose one. Use ↑/↓, Enter or 1-9, and Esc to cancel.
+- If a few open sessions match about as well as each other, a small list lets you choose one. Click one, or use ↑/↓, Enter or 1-9, and Esc to cancel.
 - Otherwise, a new terminal window opens with the usual `c csv parser` picker, so you can resume an older session. Picking a session there that's already open switches to its tab and closes the window.
 
 Type just `c` to list every open session. End with `!` (`c csv parser!`) to skip any list and go straight to the best match, whether it's open or not. Add `-a` (`c -a csv parser`) to skip open sessions and always open the picker.
