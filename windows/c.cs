@@ -461,6 +461,7 @@ class Picker : Form
     readonly string heading;
     readonly float scale;
     bool wasActive;
+    Point lastMouse;
 
     public int Choice = -1;  // an index into the candidates, or Count for "search all"
 
@@ -469,6 +470,7 @@ class Picker : Form
         this.items = items;
         heading = query == "" ? "Open Claude sessions" : "Open sessions matching “" + query + "”";
         using (var g = CreateGraphics()) scale = g.DpiX / 96f;
+        lastMouse = Cursor.Position;
 
         Text = "Claude sessions";
         FormBorderStyle = FormBorderStyle.None;
@@ -492,7 +494,9 @@ class Picker : Form
         list.Items.Add("search");
         list.SelectedIndex = 0;
         list.DrawItem += DrawItem;
-        list.DoubleClick += (s, e) => Pick(list.SelectedIndex);
+        list.Cursor = Cursors.Hand;
+        list.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) Pick(list.IndexFromPoint(e.Location)); };
+        list.MouseMove += OnMouseMove;
 
         Controls.Add(list);
         Controls.Add(header);
@@ -509,6 +513,16 @@ class Picker : Form
     }
 
     int S(int px) { return (int)Math.Round(px * scale); }
+
+    // The row under the mouse lights up as it moves, but not just because the
+    // window opened under it.
+    void OnMouseMove(object sender, MouseEventArgs e)
+    {
+        if (Cursor.Position == lastMouse) return;
+        lastMouse = Cursor.Position;
+        int i = list.IndexFromPoint(e.Location);
+        if (i >= 0 && i != list.SelectedIndex) list.SelectedIndex = i;
+    }
 
     void Pick(int i)
     {
@@ -536,7 +550,7 @@ class Picker : Form
         r.Inflate(-S(14), 0);
         var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
         TextRenderer.DrawText(e.Graphics, heading, detailFont, r, Dim, flags | TextFormatFlags.EndEllipsis);
-        TextRenderer.DrawText(e.Graphics, "enter switch · esc cancel", detailFont, r, Dim, flags | TextFormatFlags.Right);
+        TextRenderer.DrawText(e.Graphics, "click or enter switch · esc cancel", detailFont, r, Dim, flags | TextFormatFlags.Right);
     }
 
     void DrawItem(object sender, DrawItemEventArgs e)
