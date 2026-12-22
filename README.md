@@ -146,7 +146,7 @@ The installer adds `/pin` and `/unpin` to `~/.claude/commands/`, and in WSL to C
 
 It searches every session in `~/.claude/projects`: the session title (including names you set with `/rename`), the project directory, the git branch, your prompts and Claude's replies. Every word you type has to match somewhere. In WSL it also searches the sessions of Claude Code for Windows, in `%USERPROFILE%\.claude`.
 
-Matches in the title or the directory name rank highest, and matches in Claude's replies rank lowest. Recently used sessions get a boost. Each result shows a line of context from where your words matched.
+Matches in the title or the directory name rank highest, especially a name you gave the session with `/rename`, and matches in Claude's replies rank lowest. A word that comes up a lot in a session counts for more, but only up to a point, so long sessions don't win just by being long. Recently used sessions get a boost, and ones from the last day get a little more. Each result shows a line of context from where your words matched.
 
 Sessions marked **● open** are running in another terminal. In Ghostty on macOS, and in Windows Terminal with the Windows helper, picking one switches to its tab. Anywhere else, resuming one of those opens it a second time. **✗ dir missing** means the session's directory no longer exists.
 

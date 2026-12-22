@@ -423,7 +423,8 @@ def score(s, terms, now):
     for t in terms:
         pts = 0.0
         if t in title:
-            pts += 10 + (3 if word_start(title, t) else 0)
+            # a name you gave the session yourself (/rename) counts for more
+            pts += 10 + (3 if word_start(title, t) else 0) + (4 if s["named"] else 0)
         if t in base:
             pts += 8 + (2 if base.startswith(t) else 0)
         elif t in path:
@@ -432,17 +433,22 @@ def score(s, terms, now):
             pts += 3
         if t in first:
             pts += 3
+        # More mentions count for more, up to a point: past that, a session
+        # mentions a word more because it's longer, not because it's more
+        # about that word.
         n = prompts.count(t)
         if n:
-            pts += 3 + 2 * math.log2(1 + n)
+            pts += 3 + 2 * min(3, math.log2(1 + n))
         n = replies.count(t)
         if n:
-            pts += 1 + 0.75 * math.log2(1 + n)
+            pts += 1 + 0.75 * min(4, math.log2(1 + n))
         if not pts:
             return 0.0  # every word has to match somewhere
         total += pts
+    # Recent sessions get a boost that fades over a few weeks, plus a little
+    # more for the last day or so: the one you were just in.
     age_days = max(0.0, (now - s["mtime"]) / 86400)
-    return total * (0.35 + 0.65 * 0.5 ** (age_days / 14))
+    return total * (0.35 + 0.65 * 0.5 ** (age_days / 14)) * (0.85 + 0.15 * 0.5 ** age_days)
 
 
 def take_bang(terms):
