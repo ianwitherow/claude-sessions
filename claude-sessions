@@ -45,13 +45,14 @@ import subprocess
 import sys
 import time
 import unicodedata
+from datetime import datetime
 from pathlib import Path
 
 CONFIG = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 PROJECTS = CONFIG / "projects"
 LIVE = CONFIG / "sessions"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "claude-sessions" / "index.json"
-CACHE_VERSION = 3
+CACHE_VERSION = 4
 DATA = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "claude-sessions"
 PINS = DATA / "pins.json"
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -64,7 +65,7 @@ def new_entry():
     return {
         "offset": 0, "id": None, "cwds": {}, "branch": None,
         "ai_title": None, "custom_title": None,
-        "prompts": [], "replies": [], "last_ts": None,
+        "prompts": [], "replies": [], "active": None,
     }
 
 
@@ -141,9 +142,10 @@ def parse_tail(path, entry):
                 text = IMAGE_TAG.sub("", text).strip()
                 if text:
                     entry["prompts"].append(text)
-                    entry["last_ts"] = d.get("timestamp") or entry["last_ts"]
+                    entry["active"] = d.get("timestamp") or entry["active"]
         elif text.strip():
             entry["replies"].append(text.strip())
+            entry["active"] = d.get("timestamp") or entry["active"]
 
 
 def load_index():
@@ -384,6 +386,13 @@ def resume_dir(key, e):
     return next((c for c in cwds if encode(c) == folder), None) or max(cwds, key=cwds.get, default=None)
 
 
+def iso_time(ts):
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return None
+
+
 def sessions():
     out = []
     win = windows_config()
@@ -399,7 +408,10 @@ def sessions():
             "title": e["custom_title"] or e["ai_title"] or e["prompts"][0].splitlines()[0][:80],
             "named": bool(e["custom_title"]),
             "prompts": e["prompts"], "replies": e["replies"],
-            "mtime": e["mtime"],
+            # When the conversation last moved. Not the file's modified time:
+            # Claude Code rewrites a session's settings and title at the end
+            # of its file now and then, even when nothing was said.
+            "active": iso_time(e["active"]) or e["mtime"],
             "windows": bool(win_prefix) and key.startswith(win_prefix),
         })
     return out
@@ -447,7 +459,7 @@ def score(s, terms, now):
         total += pts
     # Recent sessions get a boost that fades over a few weeks, plus a little
     # more for the last day or so: the one you were just in.
-    age_days = max(0.0, (now - s["mtime"]) / 86400)
+    age_days = max(0.0, (now - s["active"]) / 86400)
     return total * (0.35 + 0.65 * 0.5 ** (age_days / 14)) * (0.85 + 0.15 * 0.5 ** age_days)
 
 
@@ -462,7 +474,7 @@ def take_bang(terms):
 def rank(all_sessions, terms):
     now = time.time()
     if not terms:
-        return sorted(all_sessions, key=lambda s: -s["mtime"])
+        return sorted(all_sessions, key=lambda s: -s["active"])
     scored = [(score(s, terms, now), s) for s in all_sessions]
     return [s for sc, s in sorted(scored, key=lambda x: -x[0]) if sc > 0]
 
@@ -535,7 +547,7 @@ def render_entry(i, s, terms, width, selected, live, pinned=frozenset()):
     meta_bits = [short_path(s["cwd"])] + (["Windows"] if s.get("windows") else [])
     if s["branch"] and s["branch"] not in ("main", "master"):
         meta_bits.append(s["branch"])
-    meta_bits.append(ago(s["mtime"]))
+    meta_bits.append(ago(s["active"]))
     meta_bits.append(f"{len(s['prompts'])} prompts")
     meta = " · ".join(meta_bits)
     flags, plain = "", 0
@@ -1460,7 +1472,7 @@ def running_matches(args):
         scored = sorted(((score(s, terms, now), s) for s in sessions()), key=lambda x: -x[0])
         scored = [x for x in scored if x[0] > 0]
     else:
-        scored = [(0.0, s) for s in sorted(sessions(), key=lambda s: -s["mtime"])]
+        scored = [(0.0, s) for s in sorted(sessions(), key=lambda s: -s["active"])]
     running = [x for x in scored if x[1]["id"] in live]
     if not running or (terms and running[0][1] is not scored[0][1]):
         return ["search"]  # the best match isn't open
@@ -1473,7 +1485,7 @@ def running_matches(args):
     rows = ["focus" if len(running) == 1 else "choose"]
     for _, s in running:
         d = live[s["id"]]
-        detail = [short_path(s["cwd"])] + (["Windows"] if d.get("windows") else []) + [ago(s["mtime"])]
+        detail = [short_path(s["cwd"])] + (["Windows"] if d.get("windows") else []) + [ago(s["active"])]
         detail += ["working"] if d.get("status") == "busy" else []
         rows.append("\t".join(one_line(x) for x in (
             d["pid"], d.get("name") or s["title"], s["title"], " · ".join(detail), s["id"],
