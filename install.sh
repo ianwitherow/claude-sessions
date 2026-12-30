@@ -3,7 +3,7 @@
 #   BIN_DIR    where the claude-sessions command goes (default ~/.local/bin)
 #   SHARE_DIR  where the shell function goes (default ~/.local/share/claude-sessions)
 #   SKIP_COMMANDS=1  don't install the /pin and /unpin slash commands
-#   SKIP_WINDOWS=1   in WSL, don't set up the Win+R `c` command and its tray helper
+#   SKIP_WINDOWS=1   in WSL, skip the Win+R `c` command, its tray helper and `c` in PowerShell
 set -e
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -115,6 +115,37 @@ if [ -n "${WSL_DISTRO_NAME:-}" ] && [ -z "${SKIP_WINDOWS:-}" ]; then
       (cd "$dir" && ./c.exe --start)
       printf 'Installed the Windows helper (%s) and started it in the tray\n' "$win\\c.exe"
       echo "  Press Win+R and type: c <words>"
+
+      # PowerShell gets `c` too, loaded from the profiles of Windows
+      # PowerShell and (if it's set up) PowerShell 7.
+      cp "$here/windows/c.ps1" "$dir/c.ps1"
+      sysroot=$(cd /mnt/c && cmd.exe /d /c 'echo %SystemRoot%' 2>/dev/null | tr -d '\r' || true)
+      ps=$(wslpath -u "$sysroot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" 2>/dev/null || true)
+      info=$(cd /mnt/c && "$ps" -NoProfile -Command \
+        '[Environment]::GetFolderPath("MyDocuments"); Get-ExecutionPolicy' 2>/dev/null | tr -d '\r' || true)
+      docs=$(printf '%s\n' "$info" | sed -n 1p)
+      policy=$(printf '%s\n' "$info" | sed -n 2p)
+      if [ -n "$docs" ]; then
+        load="if (Test-Path '$win\\c.ps1') { . '$win\\c.ps1' }"
+        for sub in WindowsPowerShell PowerShell; do
+          pdir=$(wslpath -u "$docs\\$sub")
+          [ "$sub" = PowerShell ] && [ ! -d "$pdir" ] && continue
+          profile=$pdir/Microsoft.PowerShell_profile.ps1
+          grep -qF "$win\\c.ps1" "$profile" 2>/dev/null && continue
+          if [ -f "$profile" ] && head -c2 "$profile" | od -An -tx1 | grep -q 'ff fe'; then
+            echo "Add this line to $(wslpath -w "$profile") to use c in PowerShell: $load"
+            continue  # it's UTF-16, which appending to here would garble
+          fi
+          mkdir -p "$pdir"
+          printf '\r\n# c - find and resume Claude Code sessions (claude-sessions)\r\n%s\r\n' "$load" >> "$profile"
+          echo "Added the c command to PowerShell ($(wslpath -w "$profile"))"
+        done
+        case $policy in
+          Restricted|AllSigned|Undefined)
+            echo "  PowerShell's execution policy ($policy) keeps it from loading your profile. To use c there, run:"
+            echo "    Set-ExecutionPolicy -Scope CurrentUser RemoteSigned" ;;
+        esac
+      fi
     fi
   fi
 fi

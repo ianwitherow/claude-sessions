@@ -1573,11 +1573,13 @@ def main(argv):
         return {"pin": cmd_pin, "unpin": cmd_unpin, "pins": cmd_pins, "restore": cmd_restore}[argv[0]](argv[1:])
     if argv and argv[0] == "--serve":
         return serve()
-    list_only, limit, terms, window = False, 20, [], False
+    list_only, limit, terms, window, result = False, 20, [], False, None
     it = iter(argv)
     for a in it:
         if a in ("-l", "--list"):
             list_only = True
+        elif a == "--result":
+            result = linux_path(next(it, ""))  # from c in PowerShell: say what to resume there
         elif a == "--window":
             window = True  # opened by the Win+R command: exit 3 after switching tabs
         elif a in ("-a", "--all"):
@@ -1617,10 +1619,29 @@ def main(argv):
             status(f"{BOLD}{choice['title']}{RESET} is already open in Claude Code for Windows, "
                    f"but its tab couldn't be found.\n")
             return 1  # rather than open it a second time
-        return resume_on_windows(choice, window)
+        if not result:
+            return resume_on_windows(choice, window)
+    elif result and not os.path.isdir(choice["cwd"]):
+        status(f"{RED}{choice['cwd']} no longer exists{RESET}\n")
+        return 1
     status(resuming_line(choice, live))
-    print(f"{choice['cwd']}\t{choice['id']}")
+    if result:
+        Path(result).write_text(f"{'windows' if choice.get('windows') else 'wsl'}\t{choice['cwd']}\t{choice['id']}\n",
+                                encoding="utf-8")
+    else:
+        print(f"{choice['cwd']}\t{choice['id']}")
     return 0
+
+
+def linux_path(path):
+    """A path PowerShell passed (C:\\...), as WSL sees it."""
+    if re.match(r"[A-Za-z]:[\\/]", path):
+        try:
+            return subprocess.run(["wslpath", "-u", path], capture_output=True, text=True,
+                                  timeout=5, check=True).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return path
 
 
 if __name__ == "__main__":

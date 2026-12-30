@@ -56,6 +56,8 @@ On Windows, `c` runs in WSL (Windows Subsystem for Linux), and works best in Win
 
 Besides the `c` command in WSL, the installer sets up the Win+R `c` command and its tray helper (see [below](#jumping-to-an-open-session-from-winr-windows)). It needs nothing else installed: it builds the helper with the C# compiler that comes with Windows.
 
+It also adds `c` to PowerShell, by adding a line to your PowerShell profile. It works like the WSL one, using WSL to search, but the session resumes right in that PowerShell tab: a Claude Code for Windows session runs there directly, and a WSL one runs through `wsl.exe`. That's handy for resuming a session in an administrator window. One thing doesn't carry over: PowerShell drops a bare `--`, so `c words -- claude-args` only works in WSL. If PowerShell's execution policy blocks profile scripts, the installer says so and shows the command that allows them.
+
 The installer copies the `claude-sessions` command to `~/.local/bin` and the `c` shell function to `~/.local/share/claude-sessions/`. It then adds one line to your `~/.zshrc` or `~/.bashrc` to load the function. `~/.local/bin` needs to be on your `PATH`; the installer tells you if it isn't. Set `BIN_DIR` or `SHARE_DIR` to install somewhere else.
 
 If you already have a `c` command or alias (check with `type c`), rename the function in `claude-sessions.sh` before installing.
